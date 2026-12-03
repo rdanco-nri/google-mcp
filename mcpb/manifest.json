@@ -19,24 +19,14 @@
     "entry_point": "dist/index.js",
     "mcp_config": {
       "command": "node",
-      "args": [
-        "${__dirname}/dist/index.js"
-      ],
+      "args": ["${__dirname}/dist/index.js"],
       "env": {}
     }
   },
   "tools_generated": true,
-  "keywords": [
-    "gmail",
-    "drive",
-    "docs",
-    "sheets",
-    "calendar"
-  ],
+  "keywords": ["gmail", "drive", "docs", "sheets", "calendar"],
   "compatibility": {
-    "platforms": [
-      "darwin"
-    ],
+    "platforms": ["darwin"],
     "runtimes": {
       "node": ">=22.22.2"
     }

@@ -265,6 +265,8 @@ describe("computeFreeSlots", () => {
 interface MockData {
   freebusy?: unknown;
   events?: unknown;
+  /** The primary calendar's zone, as `calendars.get` returns it. */
+  primaryZone?: string;
   /** Throw this instead of returning, to exercise the error branches. */
   throws?: Error;
 }
@@ -272,6 +274,12 @@ interface MockData {
 function mockCalendar(data: MockData) {
   const calls: { method: string; params: unknown }[] = [];
   const client = {
+    calendars: {
+      get: async (params: unknown) => {
+        calls.push({ method: "calendars.get", params });
+        return { data: { timeZone: data.primaryZone ?? LA } };
+      },
+    },
     events: {
       list: async (params: unknown) => {
         calls.push({ method: "events.list", params });
@@ -380,6 +388,21 @@ describe("calendar_find_free_slots handler", () => {
     expect(out.slots.map((s) => s.label)).toEqual(["Wed Jul 29, 11:00 AM - 1:00 PM PDT"]);
     expect(out.partial).toBe(false);
     expect(out.calendarsQueried).toHaveLength(2);
+    await fix.close();
+  });
+
+  it("reads working hours in the primary calendar's zone when no zone is given", async () => {
+    const fix = await connect(["calendar.readonly"], {
+      primaryZone: "America/New_York",
+      freebusy: { calendars: { primary: { busy: [] } } },
+    });
+    const res = await fix.client.callTool({
+      name: "calendar_find_free_slots",
+      arguments: { timeMin: "2026-07-29", timeMax: "2026-07-30", durationMinutes: 30 },
+    });
+    const out = res.structuredContent as { timeZone: string; slots: { label: string }[] };
+    expect(out.timeZone).toBe("America/New_York");
+    expect(out.slots.map((s) => s.label)).toEqual(["Wed Jul 29, 9:00 AM - 5:00 PM EDT"]);
     await fix.close();
   });
 

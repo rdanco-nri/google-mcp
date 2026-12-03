@@ -1054,8 +1054,8 @@ export const CalendarFindFreeSlotsSchema = z.object({
     .max(1440)
     .default(30)
     .describe("Minimum contiguous free block to qualify as a slot (default 30)."),
-  timeZone: TimeZoneSchema.default("America/Los_Angeles").describe(
-    "IANA zone that `workdayStartHour`/`workdayEndHour` and the returned labels are expressed in.",
+  timeZone: TimeZoneSchema.optional().describe(
+    "IANA zone that `workdayStartHour`/`workdayEndHour` and the returned labels are expressed in. Defaults to the account's primary calendar zone.",
   ),
   workdayStartHour: z.coerce
     .number()

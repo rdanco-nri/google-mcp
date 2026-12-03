@@ -138,6 +138,59 @@ function attachStructuredContent(result: ToolResult): ToolResult {
 }
 
 /**
+ * Mirror `structuredContent` into a second text block when the first text
+ * block is a summary rather than the JSON itself.
+ *
+ * Some clients, Cowork among them, read only `content` and never see
+ * `structuredContent`, so a summary line such as "9:00 AM — Demo" hid the
+ * event ID, guests, and RSVPs. The MCP 2025-06-18 spec says a tool that
+ * returns structured content SHOULD also return it serialized as text.
+ *
+ * A long string field whose value already appears verbatim in the text,
+ * such as a Doc's body, is replaced by a pointer so large reads aren't
+ * doubled. Returns the result unchanged when it carries no structured
+ * content or its first text block is already JSON.
+ */
+const IN_TEXT_ABOVE = "(in the text above)";
+const MIN_ELIDED_LENGTH = 200;
+
+function elideStringsInText(value: unknown, text: string): unknown {
+  if (typeof value === "string") {
+    return value.length >= MIN_ELIDED_LENGTH && text.includes(value) ? IN_TEXT_ABOVE : value;
+  }
+  if (Array.isArray(value)) return value.map((v) => elideStringsInText(v, text));
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, elideStringsInText(v, text)]),
+    );
+  }
+  return value;
+}
+
+function mirrorStructuredContent(result: ToolResult): ToolResult {
+  if (result.structuredContent === undefined) return result;
+  const first = result.content[0];
+  const text = first && first.type === "text" ? first.text : "";
+  const leading = text.trimStart()[0];
+  if (leading === "{" || leading === "[") {
+    try {
+      JSON.parse(text);
+      return result;
+    } catch {
+      // A summary that opens with a bracket still gets the mirror.
+    }
+  }
+  const mirrored = elideStringsInText(result.structuredContent, text);
+  return {
+    ...result,
+    content: [
+      ...result.content,
+      { type: "text", text: `Full result:\n${JSON.stringify(mirrored, null, 2)}` },
+    ],
+  };
+}
+
+/**
  * Defense-in-depth fence on every text content item emitted by a tool
  * handler. Gmail responses carry attacker-controllable fields (subject,
  * body, snippet, display names, attachment filenames) that land verbatim
@@ -259,7 +312,7 @@ export async function wrapToolHandler(
     // #48 — the prior inline audit at src/index.ts:1948 only saw
     // "error" on throws, missing the isError:true returns).
     if (result.isError) auditResult = "error";
-    return sanitizeToolResult(attachStructuredContent(result));
+    return sanitizeToolResult(mirrorStructuredContent(attachStructuredContent(result)));
   } catch (err) {
     auditResult = "error";
     throw err;

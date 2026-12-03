@@ -600,6 +600,20 @@ export function _setMeetRetryMs(ms: number): void {
 
 const sendUpdatesFor = (notify: boolean) => (notify ? "all" : "none");
 
+/**
+ * The primary calendar's own IANA zone, so working hours read in the
+ * account's local time when a caller names no zone. Returns "UTC" when
+ * the zone can't be read, as with a freebusy-only sign-in.
+ */
+async function primaryCalendarZone(calendar: calendar_v3.Calendar): Promise<string> {
+  try {
+    const res = await calendar.calendars.get({ calendarId: "primary" });
+    return res.data.timeZone ?? "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
 export function registerCalendarTools(
   server: McpServer,
   calendar: calendar_v3.Calendar,
@@ -686,7 +700,7 @@ export function registerCalendarTools(
     CalendarFindFreeSlotsSchema.shape,
     async (args) => {
       try {
-        const zone = args.timeZone;
+        const zone = args.timeZone ?? (await primaryCalendarZone(calendar));
         if (args.workdayEndHour <= args.workdayStartHour) {
           return structuredError(
             `workdayEndHour (${args.workdayEndHour}) must be greater than workdayStartHour (${args.workdayStartHour}).`,
