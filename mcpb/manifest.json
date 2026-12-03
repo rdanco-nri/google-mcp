@@ -5,22 +5,40 @@
   "version": "0.0.0",
   "description": "Rob's Google MCP: Gmail, Drive, Docs, Sheets, Slides, and Calendar, signed in with his own Google Cloud OAuth client.",
   "long_description": "Runs this repo's server on the Mac. It reads the sign-in saved in ~/.google-mcp by `npm run auth`, so install the extension after signing in once from the repo.",
-  "author": { "name": "Rob" },
-  "repository": { "type": "git", "url": "https://github.com/rdanco-nri/google-mcp" },
+  "author": {
+    "name": "Rob"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rdanco-nri/google-mcp"
+  },
+  "icon": "icon.png",
   "license": "MIT",
   "server": {
     "type": "node",
     "entry_point": "dist/index.js",
     "mcp_config": {
       "command": "node",
-      "args": ["${__dirname}/dist/index.js"],
+      "args": [
+        "${__dirname}/dist/index.js"
+      ],
       "env": {}
     }
   },
   "tools_generated": true,
-  "keywords": ["gmail", "drive", "docs", "sheets", "calendar"],
+  "keywords": [
+    "gmail",
+    "drive",
+    "docs",
+    "sheets",
+    "calendar"
+  ],
   "compatibility": {
-    "platforms": ["darwin"],
-    "runtimes": { "node": ">=22.22.2" }
+    "platforms": [
+      "darwin"
+    ],
+    "runtimes": {
+      "node": ">=22.22.2"
+    }
   }
 }

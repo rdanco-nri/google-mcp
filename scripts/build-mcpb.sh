@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build dist/google-rob.mcpb, the Claude Desktop extension that Cowork reaches.
 # Cowork can't reach a server listed under Local MCP servers, only an extension.
-# The manifest lives in mcpb/manifest.json; its version is <package.json version>+<git sha>.
+# The manifest lives in mcpb/manifest.json; its version comes from scripts/build-version.sh.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/dist"
@@ -12,12 +12,9 @@ trap 'rm -rf "$STAGE"' EXIT
 
 cp -R "$ROOT/dist" "$STAGE/dist"
 cp "$ROOT/package.json" "$ROOT/package-lock.json" "$ROOT/LICENSE" "$STAGE/"
+cp "$ROOT/mcpb/icon.png" "$STAGE/icon.png"   # rendered from mcpb/icon.svg at 512x512
 
-SHA="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo local)"
-if [ -n "$(git -C "$ROOT" status --porcelain -- src mcpb scripts package.json package-lock.json | head -1)" ]; then
-  SHA="$SHA.dirty"
-fi
-VERSION="$(node -p "require('$ROOT/package.json').version")+$SHA"
+VERSION="$(bash "$ROOT/scripts/build-version.sh")"
 node -e '
   const fs = require("fs");
   const [root, stage, version] = process.argv.slice(1);

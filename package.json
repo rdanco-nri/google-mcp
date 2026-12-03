@@ -19,7 +19,9 @@
     "lint": "eslint src",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "build:mcpb": "bash scripts/build-mcpb.sh"
+    "build:mcpb": "bash scripts/build-mcpb.sh",
+    "build:plugin": "bash scripts/build-plugin.sh",
+    "build:cowork": "npm run build:mcpb && npm run build:plugin"
   },
   "keywords": [
     "gmail",
