@@ -28,8 +28,10 @@ import { resolveDefaultSender } from "./sender-resolver.js";
 import { resolveSignature, injectSignature } from "./signature-resolver.js";
 import { requirePairedRecipients } from "./recipient-pairing.js";
 import { asGmailApiError } from "./gmail-errors.js";
+import { htmlToText } from "./html.js";
 
-export type EmailAction = "send" | "draft";
+/** `preview` resolves everything a draft would carry and creates nothing. */
+export type EmailAction = "send" | "draft" | "preview";
 
 export interface EmailSendArgs extends ValidatedEmailArgs {
   threadId?: string;
@@ -38,6 +40,7 @@ export interface EmailSendArgs extends ValidatedEmailArgs {
 
 export interface EmailSendResult {
   content: Array<{ type: "text"; text: string }>;
+  structuredContent?: Record<string, unknown>;
 }
 
 interface GmailMessageRequest {
@@ -108,6 +111,22 @@ export async function buildEncodedRawMessage(args: EmailSendArgs): Promise<strin
     message = createEmailMessage(args);
   }
   return Buffer.from(message).toString("base64url");
+}
+
+/**
+ * A note when the body's own sign-off repeats the signature's first
+ * line, such as a body ending "Rob" above a signature opening "Rob
+ * Danco". Returns null when there is no signature or no repeat.
+ */
+function signOffNote(body: string, signature: string | undefined): string | null {
+  if (!signature) return null;
+  const last = body.trimEnd().split("\n").pop()?.trim() ?? "";
+  const first = htmlToText(signature).trim().split("\n")[0]?.trim() ?? "";
+  if (!last || last.split(/\s+/).length > 3 || !first) return null;
+  const name = last.replace(/[,.!-]+$/, "").toLowerCase();
+  return name && first.toLowerCase().includes(name)
+    ? `The body ends with "${last}" and the signature opens with "${first}", so the name appears twice.`
+    : null;
 }
 
 /**
@@ -213,6 +232,59 @@ export async function sendOrDraftEmail(
         );
         // Continue without threading headers - degraded but not broken
       }
+    }
+
+    if (action === "preview") {
+      const preview = {
+        dryRun: true,
+        from: validatedArgs.from ?? null,
+        to: validatedArgs.to ?? [],
+        cc: validatedArgs.cc ?? [],
+        bcc: validatedArgs.bcc ?? [],
+        subject: validatedArgs.subject,
+        threadId: validatedArgs.threadId ?? null,
+        inReplyTo: validatedArgs.inReplyTo ?? null,
+        references: validatedArgs.references ?? null,
+        body: validatedArgs.body,
+        signatureAdded: Boolean(signature),
+        signature: signature ? htmlToText(signature).trim() : null,
+        signOff: signOffNote(validatedArgs.body, signature),
+        originalQuoted: false,
+        attachments: validatedArgs.attachments ?? [],
+      };
+      const line = (label: string, list: string[]) =>
+        list.length ? [`${label}: ${list.join(", ")}`] : [];
+      return {
+        content: [
+          {
+            type: "text",
+            text: [
+              "DRY RUN — no draft was created. The draft would be:",
+              `From: ${preview.from ?? "(default)"}`,
+              ...line("To", preview.to),
+              ...line("Cc", preview.cc),
+              ...line("Bcc", preview.bcc),
+              `Subject: ${preview.subject}`,
+              ...(preview.threadId
+                ? [`Thread: ${preview.threadId}, replying to ${preview.inReplyTo ?? "?"}`]
+                : []),
+              "Original quoted below: no.",
+              "",
+              preview.body,
+              ...(preview.signature
+                ? [
+                    "--",
+                    preview.signature,
+                    "",
+                    "The signature goes below the body after a -- line, in the HTML version only.",
+                    ...(preview.signOff ? [preview.signOff] : []),
+                  ]
+                : ["", "No signature is added."]),
+            ].join("\n"),
+          },
+        ],
+        structuredContent: preview,
+      };
     }
 
     // CR finding (PR #100): single-source the RFC 822 + base64url

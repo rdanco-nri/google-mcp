@@ -349,4 +349,38 @@ describe("wrapToolHandler", () => {
     expect(argsEntry.harmless).toBe("visible");
     expect(argsEntry.access_token).toBe("[REDACTED]");
   });
+  it("mirrors structuredContent as text when the first block is a summary", async () => {
+    const result = await wrapToolHandler("calendar_list_events", {}, async () => ({
+      content: [{ type: "text", text: "1 event(s): 9:00 AM — Demo" }],
+      structuredContent: { events: [{ id: "evt_1", summary: "Demo" }] },
+    }));
+    expect(result.content).toHaveLength(2);
+    const mirror = unfence(result.content[1].text);
+    expect(mirror.startsWith("Full result:\n")).toBe(true);
+    expect(JSON.parse(mirror.slice("Full result:\n".length))).toEqual({
+      events: [{ id: "evt_1", summary: "Demo" }],
+    });
+  });
+
+  it("points at a long string the summary already carries instead of repeating it", async () => {
+    const body = "x".repeat(500);
+    const result = await wrapToolHandler("drive_read_file", {}, async () => ({
+      content: [{ type: "text", text: body }],
+      structuredContent: { name: "Doc", body },
+    }));
+    const mirror = unfence(result.content[1].text);
+    expect(JSON.parse(mirror.slice("Full result:\n".length))).toEqual({
+      name: "Doc",
+      body: "(in the text above)",
+    });
+  });
+
+  it("adds no mirror when the first block is already the JSON", async () => {
+    const payload = { threads: [{ id: "t1" }] };
+    const result = await wrapToolHandler("list_inbox_threads", {}, async () => ({
+      content: [{ type: "text", text: JSON.stringify(payload) }],
+    }));
+    expect(result.content).toHaveLength(1);
+    expect(result.structuredContent).toEqual(payload);
+  });
 });

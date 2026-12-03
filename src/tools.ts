@@ -137,6 +137,31 @@ export const SendEmailSchema = z.object({
     .describe("List of file paths to attach to the email"),
 });
 
+export const DraftEmailSchema = SendEmailSchema.extend({
+  to: coerceArray(z.string())
+    .optional()
+    .describe("List of recipient email addresses. Required unless `replyToMessageId` is set."),
+  subject: z
+    .string()
+    .optional()
+    .describe("Email subject. Required unless `replyToMessageId` is set."),
+  replyToMessageId: GmailIdSchema.optional().describe(
+    "Draft a reply to this message. To, Subject, the thread, and the threading headers come from it, the way `reply_to_email` and `reply_all` build them. Pass `cc` or `bcc` to add people. Leave `to` and `subject` out.",
+  ),
+  replyAll: z
+    .boolean()
+    .default(false)
+    .describe(
+      "With `replyToMessageId`: address everyone on the message, minus the account, like `reply_all`. Default false replies to the sender only.",
+    ),
+  dryRun: z
+    .boolean()
+    .default(false)
+    .describe(
+      "Return the exact draft (From, To, Cc, Subject, threading headers, body) without creating it.",
+    ),
+});
+
 // Gmail's own web UI clips message bodies at ~102 KB of combined text/HTML
 // (images excluded). Matching that threshold means the LLM sees the same
 // payload a human opening the message would see — identical UX. The
@@ -172,6 +197,11 @@ export const SearchEmailsSchema = z.object({
   maxResults: coerceInt({ min: 1, max: 500 })
     .optional()
     .describe("Maximum number of results to return (1-500, default 10)"),
+  pageToken: z
+    .string()
+    .max(1024)
+    .optional()
+    .describe("The `nextPageToken` from the previous call, to read the next page."),
 });
 
 export const ModifyEmailSchema = z.object({
@@ -391,6 +421,11 @@ export const GetThreadSchema = z.object({
     .optional()
     .default("full")
     .describe("Format of the email messages returned (default: full)"),
+  latestOnly: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe("Return only the newest message. `messageCount` still counts the whole thread."),
 });
 
 export const ListInboxThreadsSchema = z.object({
@@ -403,6 +438,11 @@ export const ListInboxThreadsSchema = z.object({
     .optional()
     .default(50)
     .describe("Maximum number of threads to return (1-500, default 50)"),
+  pageToken: z
+    .string()
+    .max(1024)
+    .optional()
+    .describe("The `nextPageToken` from the previous call, to read the next page."),
 });
 
 export const GetInboxWithThreadsSchema = z
@@ -423,6 +463,11 @@ export const GetInboxWithThreadsSchema = z
       .optional()
       .default(true)
       .describe("Whether to fetch full thread content for each thread (default: true)"),
+    pageToken: z
+      .string()
+      .max(1024)
+      .optional()
+      .describe("The `nextPageToken` from the previous call, to read the next page."),
   })
   .refine((args) => !args.expandThreads || args.maxResults <= 100, {
     message:
@@ -1033,6 +1078,18 @@ export const CalendarListEventsSchema = z.object({
   timeZone: TimeZoneSchema.optional().describe(
     "IANA zone used to render the human-readable times in the response. Defaults to the calendar's own zone.",
   ),
+  view: z
+    .enum(["events", "unanswered"])
+    .default("events")
+    .describe(
+      "'events' (default) lists every event. 'unanswered' reads the whole window and returns only invites the account hasn't answered: one row per series (a split `_R<date>` series groups with its parent) with the next unanswered occurrence, the occurrence count, `answeredSome`, and that occurrence's `overlaps`, and one row per one-off invite. `maxResults` is ignored.",
+    ),
+  guests: z
+    .enum(["full", "counts"])
+    .default("full")
+    .describe(
+      "'full' (default) lists every guest with their RSVP and the join link. 'counts' gives the account's own RSVP (`myResponse`, `myOptional`) and a count per answer instead, a length in `minutes` in place of the end, and `series: true` on a recurring occurrence, whose series ID is its `id` before the last `_`. It leaves out the join link and the web link, so two weeks fit in one call. In either mode an event that overlaps others Rob hasn't declined carries `overlaps`: each one's title and start, plus its ID in 'full' mode.",
+    ),
 });
 
 export const CalendarFindFreeSlotsSchema = z.object({
@@ -1054,8 +1111,8 @@ export const CalendarFindFreeSlotsSchema = z.object({
     .max(1440)
     .default(30)
     .describe("Minimum contiguous free block to qualify as a slot (default 30)."),
-  timeZone: TimeZoneSchema.default("America/Los_Angeles").describe(
-    "IANA zone that `workdayStartHour`/`workdayEndHour` and the returned labels are expressed in.",
+  timeZone: TimeZoneSchema.optional().describe(
+    "IANA zone that `workdayStartHour`/`workdayEndHour` and the returned labels are expressed in. Defaults to the account's primary calendar zone.",
   ),
   workdayStartHour: z.coerce
     .number()
@@ -1113,6 +1170,7 @@ const calendarIdForWrite = CalendarIdSchema.default("primary").describe(
 );
 
 export const CalendarRespondToEventSchema = z.object({
+  dryRun: dryRunSchema,
   eventId: CalendarEventIdSchema.describe(
     "Event to answer. An occurrence ID (`<seriesId>_<YYYYMMDDTHHMMSSZ>`, as `calendar_list_events` and `calendar_read_invite_email` return) answers that occurrence only; a series ID answers every occurrence.",
   ),
@@ -1238,7 +1296,7 @@ export const toolDefinitions: ToolDefinition[] = [
   {
     name: "search_emails",
     description: [
-      "Search for messages using Gmail's native query syntax (e.g. `from:foo@bar.com after:2024/01/01 has:attachment`).",
+      "Search for messages using Gmail's native query syntax (e.g. `from:foo@bar.com after:2024/01/01 has:attachment`). Each result carries its message ID and thread ID; pass `nextPageToken` back as `pageToken` for the next page.",
       "",
       "USE WHEN: locating messages by sender, date, subject, label, or any Gmail operator. Returns a flat list of matches across the whole mailbox (not thread-grouped).",
       "",
@@ -1279,7 +1337,7 @@ export const toolDefinitions: ToolDefinition[] = [
   {
     name: "list_inbox_threads",
     description: [
-      "List email threads matching a Gmail query (default: inbox). Returns a thread-level view with snippet, message count, and latest message metadata.",
+      "List email threads matching a Gmail query (default: inbox). Returns a thread-level view with snippet, message count, and the latest message's sender, subject, date, label names, unread state, and whether the account sent it. Pass `nextPageToken` back as `pageToken` for the next page.",
       "",
       "USE WHEN: browsing the inbox by conversation rather than by individual messages. Cheaper than fetching message bodies — useful for triage or finding a thread ID.",
       "",
@@ -1375,7 +1433,7 @@ export const toolDefinitions: ToolDefinition[] = [
       "",
       "SIDE EFFECTS: writes a draft to Gmail. Persistent. Counts toward the account's draft quota (rare to hit). Subject to the same recipient-pairing gate as `send_email` when enabled.",
     ].join("\n"),
-    schema: SendEmailSchema,
+    schema: DraftEmailSchema,
     scopes: ["gmail.modify", "gmail.compose"],
     annotations: { title: "Draft Email", destructiveHint: false },
   },
@@ -1982,7 +2040,7 @@ export const toolDefinitions: ToolDefinition[] = [
     description: [
       "List events on one calendar over a time window, with recurring events expanded into their individual occurrences and sorted earliest first.",
       "",
-      "USE WHEN: answering what is actually ON someone's calendar — reviewing the day/week, finding a specific meeting, checking who is attending, or pulling a conference link.",
+      "USE WHEN: answering what is actually ON someone's calendar — reviewing the day/week, finding a specific meeting, checking who is attending, or pulling a conference link. `conferenceLink` holds the Meet link, the conferencing add-on's link, or a Zoom, Meet, or Teams link found in the location or description. For more than a day, pass `guests: \"counts\"` to keep the response small.",
       "",
       "DO NOT USE: to find an open time (use `calendar_find_free_slots`, which intersects multiple calendars and subtracts busy blocks). Reading a coworker's event TITLES needs full read access to their calendar, which is rarer than free/busy sharing — if this returns 404/403 for them, their availability is still reachable via `calendar_find_free_slots`.",
       "",
@@ -2023,7 +2081,7 @@ export const toolDefinitions: ToolDefinition[] = [
       "",
       "DO NOT USE: on an event the account organizes (there is nothing to RSVP), or to move a meeting (use `calendar_update_event`). An occurrence ID answers only that occurrence; a series ID answers every one.",
       "",
-      "SIDE EFFECTS: changes only the account's own reply -- no other guest's entry is sent, so nobody else's reply can be overwritten. The organizer is emailed the reply and the note. Calling again with the same answer and note changes nothing and emails no one. Audit log entry on the MCP host.",
+      "SIDE EFFECTS: changes only the account's own reply -- no other guest's entry is sent, so nobody else's reply can be overwritten. The organizer is emailed the reply and the note. Calling again with the same answer and note changes nothing and emails no one. Pass `dryRun: true` to see the change, what it answers, and who is emailed, without writing. Audit log entry on the MCP host.",
     ].join("\n"),
     schema: CalendarRespondToEventSchema,
     scopes: ["calendar.events"],

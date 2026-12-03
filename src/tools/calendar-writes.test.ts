@@ -234,6 +234,27 @@ describe("calendar_respond_to_event", () => {
     await fix.close();
   });
 
+  it("dry run shows the change, what it answers, and who is emailed, without writing", async () => {
+    const fix = await connect({ event: { ...invite(), recurrence: ["RRULE:FREQ=WEEKLY"] } });
+    const res = await fix.call("calendar_respond_to_event", {
+      eventId: OCCURRENCE_ID,
+      response: "declined",
+      dryRun: true,
+    });
+    expect(res.isError).toBeFalsy();
+    expect(fix.of("patch")).toHaveLength(0);
+    expect(res.text).toContain("DRY RUN");
+    expect(res.text).toContain("every occurrence of the series");
+    expect(res.structuredContent).toMatchObject({
+      dryRun: true,
+      from: "needsAction",
+      response: "declined",
+      isSeries: true,
+      notified: ["host@vendor.example"],
+    });
+    await fix.close();
+  });
+
   it("changes nothing and emails no one when the answer already stands", async () => {
     const fix = await connect({ event: invite({ responseStatus: "accepted" }) });
     const res = await fix.call("calendar_respond_to_event", {

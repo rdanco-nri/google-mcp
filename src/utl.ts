@@ -4,6 +4,7 @@ import path from "path";
 import { randomBytes } from "crypto";
 import emailAddresses from "email-addresses";
 import nodemailer from "nodemailer";
+import { htmlToText } from "./html.js";
 
 // Env-var names for the two jails. Hoisted to constants so a future
 // rename is a single-line change and the names cannot drift between
@@ -444,22 +445,18 @@ export function pickBody(
  * parsing accordingly.
  */
 export const HTML_FALLBACK_NOTE =
-  "[Note: This email is HTML-formatted. Rendering the HTML body because the plain-text part was empty or a placeholder stub.]\n\n";
+  "[Note: This email is HTML-formatted. Showing the HTML body as plain text because the plain-text part was empty or a placeholder stub.]\n\n";
 
 /**
- * Pick a body and annotate it if HTML was chosen. Convenience wrapper
- * over `pickBody` for the handlers that return the body inlined (rather
- * than split into body + contentTypeNote, like read_email does).
+ * `pickBody`, with an HTML pick converted to plain text so a reader
+ * never gets raw markup, style blocks, or signature tables.
  */
-export function pickBodyAnnotated(
+export function pickReadableBody(
   text: string,
   html: string,
 ): { body: string; source: "text" | "html" | "empty" } {
   const picked = pickBody(text, html);
-  return {
-    body: picked.source === "html" ? HTML_FALLBACK_NOTE + picked.body : picked.body,
-    source: picked.source,
-  };
+  return picked.source === "html" ? { ...picked, body: htmlToText(picked.body) } : picked;
 }
 
 /**

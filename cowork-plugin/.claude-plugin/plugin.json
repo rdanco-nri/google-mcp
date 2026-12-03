@@ -1,0 +1,8 @@
+{
+  "name": "google-rob",
+  "version": "0.0.0",
+  "description": "How Claude should use the Google (Rob) extension in Cowork: prefer it over the built-in Google connectors, confirm every send and invite, and handle Rob's mail his way.",
+  "author": { "name": "Rob" },
+  "repository": "https://github.com/rdanco-nri/google-mcp",
+  "keywords": ["gmail", "drive", "docs", "calendar"]
+}

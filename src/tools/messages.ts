@@ -19,7 +19,7 @@ import {
   BatchDeleteEmailsSchema,
 } from "../tools.js";
 import { extractHeaders } from "../gmail-headers.js";
-import { pickBody, HTML_FALLBACK_NOTE } from "../utl.js";
+import { pickReadableBody, HTML_FALLBACK_NOTE } from "../utl.js";
 import { extractEmailContent, extractAttachments } from "../mime-walkers.js";
 import { processBatches } from "../batch.js";
 
@@ -70,7 +70,7 @@ export function registerMessageTools(
       }
 
       const { text, html } = extractEmailContent((response.data.payload as GmailMessagePart) || {});
-      const { body, source } = pickBody(text, html);
+      const { body, source } = pickReadableBody(text, html);
       const contentTypeNote = source === "html" ? HTML_FALLBACK_NOTE : "";
 
       // Byte-based cap so the threshold lines up with Gmail's own
@@ -141,22 +141,39 @@ export function registerMessageTools(
         userId: "me",
         q: args.query,
         maxResults: args.maxResults || 10,
+        pageToken: args.pageToken,
       });
       const messages = response.data.messages || [];
+      const names = messages.length
+        ? new Map(
+            ((await gmail.users.labels.list({ userId: "me" })).data.labels ?? []).map((l) => [
+              l.id ?? "",
+              l.name ?? l.id ?? "",
+            ]),
+          )
+        : new Map<string, string>();
       const results = await Promise.all(
         messages.map(async (msg) => {
           const detail = await gmail.users.messages.get({
             userId: "me",
             id: msg.id!,
             format: "metadata",
-            metadataHeaders: ["Subject", "From", "Date"],
+            metadataHeaders: ["Subject", "From", "To", "Cc", "Date"],
           });
           const headers = detail.data.payload?.headers || [];
+          const h = (name: string) => headers.find((x) => x.name === name)?.value || "";
+          const labelIds = detail.data.labelIds ?? [];
           return {
             id: msg.id,
-            subject: headers.find((h) => h.name === "Subject")?.value || "",
-            from: headers.find((h) => h.name === "From")?.value || "",
-            date: headers.find((h) => h.name === "Date")?.value || "",
+            threadId: msg.threadId,
+            subject: h("Subject"),
+            from: h("From"),
+            to: h("To"),
+            cc: h("Cc"),
+            date: h("Date"),
+            labels: labelIds.map((id) => names.get(id) ?? id),
+            unread: labelIds.includes("UNREAD"),
+            fromMe: labelIds.includes("SENT"),
           };
         }),
       );
@@ -164,9 +181,16 @@ export function registerMessageTools(
         content: [
           {
             type: "text",
-            text: results
-              .map((r) => `ID: ${r.id}\nSubject: ${r.subject}\nFrom: ${r.from}\nDate: ${r.date}\n`)
-              .join("\n"),
+            text:
+              results
+                .map(
+                  (r) =>
+                    `ID: ${r.id}\nThread ID: ${r.threadId}\nSubject: ${r.subject}\nFrom: ${r.from}\nTo: ${r.to}${r.cc ? `\nCc: ${r.cc}` : ""}\nDate: ${r.date}\nLabels: ${r.labels.join(", ")}${r.unread ? " (unread)" : ""}${r.fromMe ? " (sent by me)" : ""}\n`,
+                )
+                .join("\n") +
+              (response.data.nextPageToken
+                ? `\nNext page token: ${response.data.nextPageToken}`
+                : ""),
           },
         ],
       };

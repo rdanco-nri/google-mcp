@@ -19,6 +19,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { defineTool, pullToolMeta as pull } from "./_shared.js";
 import {
   SendEmailSchema,
+  DraftEmailSchema,
   PairRecipientSchema,
   ReplyAllSchema,
   ReplyToEmailSchema,
@@ -39,6 +40,102 @@ import {
 import { extractEmailContent } from "../mime-walkers.js";
 import { htmlToText } from "../html.js";
 import { pickBody } from "../utl.js";
+
+/**
+ * The single mailbox a sender-only reply goes to, in RFC 5322 §3.6.2
+ * order: Reply-To, then Sender, then From. The chosen header must hold
+ * exactly one mailbox; zero or several throws, because a sender-only
+ * reply can't guess which one was meant.
+ */
+function senderOnlyRecipient(get: (name: string) => string): string {
+  const replyToAddresses = parseEmailAddresses(get("reply-to"));
+  const senderAddresses = parseEmailAddresses(get("sender"));
+  const fromAddresses = parseEmailAddresses(get("from"));
+  let replyToAddress: string | undefined;
+  if (replyToAddresses.length === 1) {
+    replyToAddress = replyToAddresses[0];
+  } else if (replyToAddresses.length === 0 && senderAddresses.length === 1) {
+    replyToAddress = senderAddresses[0];
+  } else if (
+    replyToAddresses.length === 0 &&
+    senderAddresses.length === 0 &&
+    fromAddresses.length === 1
+  ) {
+    replyToAddress = fromAddresses[0];
+  }
+  if (!replyToAddress) {
+    const reason =
+      replyToAddresses.length > 1
+        ? "source message has multiple Reply-To: mailboxes (a sender-only reply cannot pick one arbitrarily)"
+        : senderAddresses.length > 1
+          ? "source message has multiple Sender: mailboxes"
+          : fromAddresses.length === 0
+            ? "source message has no From: / Sender: / Reply-To: header"
+            : "source message has multiple From: mailboxes and no single Reply-To: / Sender: disambiguator";
+    throw new Error(`Could not determine a unique recipient for reply (${reason})`);
+  }
+  return replyToAddress;
+}
+
+/**
+ * Turn a `draft_email` call into send arguments. With
+ * `replyToMessageId`, To, Subject, the thread, and the threading
+ * headers come from that message, as `reply_to_email` and `reply_all`
+ * build them.
+ */
+async function draftArgs(
+  gmail: gmail_v1.Gmail,
+  args: import("zod").infer<typeof DraftEmailSchema>,
+): Promise<EmailSendArgs> {
+  const { replyToMessageId, replyAll, dryRun: _dryRun, ...rest } = args;
+  if (!replyToMessageId) {
+    if (!rest.to?.length || rest.subject === undefined) {
+      throw new Error("draft_email needs `to` and `subject`, or `replyToMessageId` for a reply.");
+    }
+    return { ...rest, to: rest.to, subject: rest.subject };
+  }
+  if (rest.to?.length || rest.subject !== undefined) {
+    throw new Error(
+      "With `replyToMessageId`, To and Subject come from the message. Leave `to` and `subject` out, and use `cc` to add people.",
+    );
+  }
+  const original = await gmail.users.messages.get({
+    userId: "me",
+    id: replyToMessageId,
+    format: "metadata",
+    metadataHeaders: [
+      "From",
+      "To",
+      "Cc",
+      "Reply-To",
+      "Sender",
+      "Subject",
+      "Message-ID",
+      "References",
+    ],
+  });
+  const get = makeHeaderGetter(original.data.payload?.headers || []);
+  let to: string[];
+  let cc: string[] = [];
+  if (replyAll) {
+    const profile = await gmail.users.getProfile({ userId: "me" });
+    const me = profile.data.emailAddress?.toLowerCase() || "";
+    ({ to, cc } = buildReplyAllRecipients(get("from"), get("to"), get("cc"), me));
+    if (to.length === 0) throw new Error("Could not determine recipient for reply");
+  } else {
+    to = [senderOnlyRecipient(get)];
+  }
+  const extraCc = (rest.cc ?? []).filter((a) => !cc.includes(a));
+  return {
+    ...rest,
+    to,
+    cc: [...cc, ...extraCc].length ? [...cc, ...extraCc] : undefined,
+    subject: addRePrefix(get("subject")),
+    threadId: original.data.threadId || undefined,
+    inReplyTo: get("message-id") || undefined,
+    references: buildReferencesHeader(get("references"), get("message-id")),
+  };
+}
 
 export function registerMessagingTools(
   server: McpServer,
@@ -64,8 +161,9 @@ export function registerMessagingTools(
     server,
     "draft_email",
     draftEmail.description,
-    SendEmailSchema.shape,
-    (args) => sendOrDraftEmail(gmail, "draft", args as EmailSendArgs),
+    DraftEmailSchema.shape,
+    async (args) =>
+      sendOrDraftEmail(gmail, args.dryRun ? "preview" : "draft", await draftArgs(gmail, args)),
     draftEmail.annotations,
     draftEmail.scopes,
     authorizedScopes,
@@ -243,45 +341,11 @@ export function registerMessagingTools(
       const threadId = originalEmail.data.threadId || "";
 
       const get = makeHeaderGetter(headers);
-      const originalReplyTo = get("reply-to");
-      const originalFrom = get("from");
-      const originalSender = get("sender");
       const originalSubject = get("subject");
       const originalMessageId = get("message-id");
       const originalReferences = get("references");
 
-      // Resolver invariant (RFC 5322 §3.6.2): destination is
-      // chosen in precedence order Reply-To > Sender > From, and
-      // the picked header MUST contain exactly one parsed mailbox.
-      // Zero or multiple at the chosen level → fail closed; a
-      // sender-only tool cannot guess which of N targets was
-      // intended without risking a misrouted private reply.
-      const replyToAddresses = parseEmailAddresses(originalReplyTo);
-      const senderAddresses = parseEmailAddresses(originalSender);
-      const fromAddresses = parseEmailAddresses(originalFrom);
-      let replyToAddress: string | undefined;
-      if (replyToAddresses.length === 1) {
-        replyToAddress = replyToAddresses[0];
-      } else if (replyToAddresses.length === 0 && senderAddresses.length === 1) {
-        replyToAddress = senderAddresses[0];
-      } else if (
-        replyToAddresses.length === 0 &&
-        senderAddresses.length === 0 &&
-        fromAddresses.length === 1
-      ) {
-        replyToAddress = fromAddresses[0];
-      }
-      if (!replyToAddress) {
-        const reason =
-          replyToAddresses.length > 1
-            ? "source message has multiple Reply-To: mailboxes (a sender-only reply cannot pick one arbitrarily)"
-            : senderAddresses.length > 1
-              ? "source message has multiple Sender: mailboxes"
-              : fromAddresses.length === 0
-                ? "source message has no From: / Sender: / Reply-To: header"
-                : "source message has multiple From: mailboxes and no single Reply-To: / Sender: disambiguator";
-        throw new Error(`Could not determine a unique recipient for reply (${reason})`);
-      }
+      const replyToAddress = senderOnlyRecipient(get);
       const replyTo = [replyToAddress];
 
       const replySubject = addRePrefix(originalSubject);

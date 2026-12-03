@@ -25,6 +25,8 @@ import { buildEncodedRawMessage, type EmailSendArgs } from "../email-send.js";
 import { isPairingEnabled, requirePairedRecipients } from "../recipient-pairing.js";
 import { resolveDefaultSender } from "../sender-resolver.js";
 import { asGmailApiError } from "../gmail-errors.js";
+import { extractEmailContent } from "../mime-walkers.js";
+import { pickReadableBody } from "../utl.js";
 import { parseEmailAddresses } from "../reply-all-helpers.js";
 
 export function registerDraftTools(
@@ -99,15 +101,41 @@ export function registerDraftTools(
         });
         const draft = response.data;
         const message = draft.message;
+        // A full read comes back decoded: headers and a plain-text body
+        // in place of the base64 MIME tree.
+        const decoded =
+          args.format === "full" && message?.payload
+            ? (() => {
+                const headers = message.payload.headers ?? [];
+                const h = (name: string) =>
+                  headers.find((x) => x.name?.toLowerCase() === name)?.value ?? "";
+                const { text, html } = extractEmailContent(message.payload);
+                return {
+                  to: h("to"),
+                  cc: h("cc"),
+                  bcc: h("bcc"),
+                  subject: h("subject"),
+                  inReplyTo: h("in-reply-to") || null,
+                  body: pickReadableBody(text, html).body,
+                };
+              })()
+            : null;
         return {
           content: [
             {
               type: "text",
               text: JSON.stringify(
-                {
-                  id: draft.id,
-                  message,
-                },
+                decoded
+                  ? {
+                      id: draft.id,
+                      message: {
+                        id: message?.id,
+                        threadId: message?.threadId,
+                        labelIds: message?.labelIds ?? [],
+                      },
+                      ...decoded,
+                    }
+                  : { id: draft.id, message },
                 null,
                 2,
               ),

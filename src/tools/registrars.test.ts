@@ -109,6 +109,8 @@ interface MockGmailOpts {
    * `getOrCreateLabel` (look up by name first; create if absent).
    */
   existingLabels?: Array<{ id: string; name: string; type?: string }>;
+  /** HTML signature on the default send-as address. */
+  sendAsSignature?: string;
   /**
    * Body bytes returned by `gmail.users.messages.get`'s `text/plain`
    * MIME part for the `read_email` truncation tests. An empty string
@@ -739,7 +741,15 @@ function mockGmail(opts: MockGmailOpts = {}): {
           list: async (params: unknown) => {
             calls.sendAsList.push(params);
             return {
-              data: { sendAs: [{ sendAsEmail: "me@example.com", isDefault: true }] },
+              data: {
+                sendAs: [
+                  {
+                    sendAsEmail: "me@example.com",
+                    isDefault: true,
+                    ...(opts.sendAsSignature ? { signature: opts.sendAsSignature } : {}),
+                  },
+                ],
+              },
             };
           },
         },
@@ -1458,6 +1468,29 @@ describe("PR #5 registrars — read_email truncation (highest-risk extraction)",
   });
 });
 
+describe("read_email HTML-only body", () => {
+  it("returns an HTML-only message as plain text", async () => {
+    await withFix(
+      ["gmail.readonly"],
+      async (fix) => {
+        const result = (await fix.client.callTool({
+          name: "read_email",
+          arguments: { messageId: "msg_html_only" },
+        })) as { content: Array<{ type: string; text: string }> };
+        const text = result.content[0]?.text ?? "";
+        expect(text).toContain("Hi Rob & team");
+        expect(text).not.toContain("<p>");
+        expect(text).not.toContain("color:red");
+      },
+      {
+        messageBodyText: "",
+        messageBodyHtml:
+          "<html><head><style>p{color:red}</style></head><body><p>Hi Rob &amp; team</p></body></html>",
+      },
+    );
+  });
+});
+
 describe("PR #5 registrars — search_emails", () => {
   it("calls list+get for each result and renders them line-by-line", async () => {
     await withFix(
@@ -1480,6 +1513,8 @@ describe("PR #5 registrars — search_emails", () => {
           maxResults: 2,
         });
         expect(fix.calls.messageGet).toHaveLength(2);
+        expect(text).toContain("Thread ID: thread_msg_1");
+        expect(text).toContain("To: bob@example.com");
       },
       { searchResults: [{ id: "msg_1" }, { id: "msg_2" }] },
     );
@@ -1805,6 +1840,101 @@ describe("PR #6 registrars — get_thread + list_inbox_threads + get_inbox_with_
         });
       },
       { threads: fixtureThreads },
+    );
+  });
+
+  it("list_inbox_threads gives the newest message's label names, read state, and sender, and pages", async () => {
+    await withFix(
+      ["gmail.readonly"],
+      async (fix) => {
+        const result = (await fix.client.callTool({
+          name: "list_inbox_threads",
+          arguments: { query: "in:inbox", pageToken: "page_2" },
+        })) as { structuredContent: unknown };
+        const out = result.structuredContent as {
+          nextPageToken: string | null;
+          threads: Array<{
+            threadId: string;
+            latestMessage: { labels: string[]; unread: boolean; fromMe: boolean };
+          }>;
+        };
+        expect(fix.calls.threadList[0]).toMatchObject({ pageToken: "page_2" });
+        expect(fix.calls.labelList).toHaveLength(1);
+        expect(out.nextPageToken).toBeNull();
+        const a = out.threads.find((t) => t.threadId === "thread_a")!;
+        expect(a.latestMessage).toMatchObject({
+          messageId: "m2",
+          labels: ["INBOX", "UNREAD", "Need Action"],
+          unread: true,
+          fromMe: false,
+        });
+        const b = out.threads.find((t) => t.threadId === "thread_b")!;
+        expect(b.latestMessage).toMatchObject({ labels: ["SENT"], unread: false, fromMe: true });
+      },
+      {
+        existingLabels: [{ id: "Label_3", name: "Need Action" }],
+        threads: {
+          thread_a: {
+            messages: [
+              { id: "m1", labelIds: ["Label_3"] },
+              { id: "m2", labelIds: ["INBOX", "UNREAD", "Label_3"] },
+            ],
+          },
+          thread_b: { messages: [{ id: "m3", labelIds: ["SENT"] }] },
+        },
+      },
+    );
+  });
+
+  it("get_thread gives each message's Message-ID header and can return only the newest", async () => {
+    await withFix(
+      ["gmail.readonly"],
+      async (fix) => {
+        const result = (await fix.client.callTool({
+          name: "get_thread",
+          arguments: { threadId: "thread_a", latestOnly: true },
+        })) as { structuredContent: unknown };
+        const out = result.structuredContent as {
+          messageCount: number;
+          messages: Array<{ messageId: string; rfcMessageId: string }>;
+        };
+        expect(out.messageCount).toBe(2);
+        expect(out.messages).toHaveLength(1);
+        expect(out.messages[0]).toMatchObject({
+          messageId: "m2",
+          rfcMessageId: "<m2@example.com>",
+          quoted: "",
+        });
+      },
+      { threads: fixtureThreads },
+    );
+  });
+
+  it("get_thread in metadata format still lists attachment names", async () => {
+    await withFix(
+      ["gmail.readonly"],
+      async (fix) => {
+        const result = (await fix.client.callTool({
+          name: "get_thread",
+          arguments: { threadId: "thread_att", format: "metadata" },
+        })) as { content: Array<{ type: string; text: string }> };
+        expect(result.content[0]?.text).toContain("deck.pdf");
+        expect(fix.calls.threadGet).toHaveLength(2);
+        expect(fix.calls.threadGet[1]).toMatchObject({ format: "full" });
+        expect((fix.calls.threadGet[1] as { fields?: string }).fields).toContain("filename");
+      },
+      {
+        threads: { thread_att: { messages: [{ id: "ma1" }] } },
+        messageAttachments: [
+          {
+            partId: "2",
+            filename: "deck.pdf",
+            mimeType: "application/pdf",
+            attachmentId: "att_1",
+            size: 2048,
+          },
+        ],
+      },
     );
   });
 
@@ -2236,6 +2366,82 @@ describe("PR #7 registrars — pair_recipient", () => {
       })) as { content: Array<{ type: string; text: string }>; isError?: boolean };
       expect(result.isError).toBe(true);
       expect(result.content[0]?.text).toContain("requires an `email` argument");
+    });
+  });
+});
+
+describe("draft_email reply mode and dry run", () => {
+  it("dry run shows the reply-all draft and creates nothing", async () => {
+    await withFix(["gmail.compose", "gmail.readonly"], async (fix) => {
+      const result = (await fix.client.callTool({
+        name: "draft_email",
+        arguments: {
+          replyToMessageId: "msg_orig",
+          replyAll: true,
+          body: "Thanks, on it.",
+          dryRun: true,
+        },
+      })) as { structuredContent: Record<string, unknown>; content: Array<{ text: string }> };
+      expect(fix.calls.draftCreate).toHaveLength(0);
+      expect(result.content[0]?.text).toContain("DRY RUN");
+      expect(result.structuredContent).toMatchObject({
+        dryRun: true,
+        to: ["alice@example.com"],
+        cc: ["bob@example.com"],
+        subject: "Re: Test message msg_orig",
+        threadId: "thread_for_msg_orig",
+        inReplyTo: "<msg_orig@example.com>",
+        body: "Thanks, on it.",
+        originalQuoted: false,
+      });
+    });
+  });
+
+  it("dry run shows the signature text and flags a sign-off that repeats it", async () => {
+    await withFix(
+      ["gmail.compose", "gmail.readonly"],
+      async (fix) => {
+        const result = (await fix.client.callTool({
+          name: "draft_email",
+          arguments: { replyToMessageId: "msg_orig", body: "Works for me.\n\nRob", dryRun: true },
+        })) as { structuredContent: Record<string, unknown>; content: Array<{ text: string }> };
+        expect(result.structuredContent.signature).toBe("Rob Danco\n\nProduct");
+        expect(result.structuredContent.signOff).toContain("the name appears twice");
+        expect(result.content[0]?.text).toContain("--\nRob Danco");
+      },
+      { sendAsSignature: "<div>Rob Danco</div><div>Product</div>" },
+    );
+  });
+
+  it("creates a sender-only reply draft in the thread", async () => {
+    await withFix(["gmail.compose", "gmail.readonly"], async (fix) => {
+      await fix.client.callTool({
+        name: "draft_email",
+        arguments: { replyToMessageId: "msg_orig", body: "Sounds good." },
+      });
+      expect(fix.calls.draftCreate).toHaveLength(1);
+      expect(fix.calls.messageSend).toHaveLength(0);
+      const req = (
+        fix.calls.draftCreate[0] as {
+          requestBody: { message: { raw: string; threadId?: string } };
+        }
+      ).requestBody.message;
+      expect(req.threadId).toBe("thread_for_msg_orig");
+      const raw = Buffer.from(req.raw, "base64url").toString("utf-8");
+      expect(/^To:\s*(.+)$/m.exec(raw)?.[1]).toContain("alice@example.com");
+      expect(raw).not.toMatch(/^Cc:/m);
+      expect(raw).toContain("In-Reply-To: <msg_orig@example.com>");
+    });
+  });
+
+  it("refuses to and subject alongside replyToMessageId", async () => {
+    await withFix(["gmail.compose", "gmail.readonly"], async (fix) => {
+      const result = (await fix.client.callTool({
+        name: "draft_email",
+        arguments: { replyToMessageId: "msg_orig", to: ["x@y.com"], body: "hi" },
+      })) as { isError?: boolean };
+      expect(result.isError).toBe(true);
+      expect(fix.calls.draftCreate).toHaveLength(0);
     });
   });
 });
@@ -3133,6 +3339,19 @@ describe("Drafts CRUD registrars — list_drafts / get_draft / update_draft / de
       // the JSON envelope would lose the headers + body).
       expect(result.content[0]?.text).toContain('"id": "d_target"');
       expect(result.content[0]?.text).toContain('"id": "msg_in_d_target"');
+    });
+  });
+
+  it("get_draft returns a full draft's headers and body decoded", async () => {
+    await withFix(["gmail.readonly"], async (fix) => {
+      const result = (await fix.client.callTool({
+        name: "get_draft",
+        arguments: { id: "d_target" },
+      })) as { structuredContent: unknown };
+      const out = result.structuredContent as Record<string, unknown>;
+      expect(out.subject).toBe("Draft d_target");
+      expect(out.body).toBe("Body of d_target");
+      expect(JSON.stringify(out)).not.toContain('"data"');
     });
   });
 

@@ -265,6 +265,8 @@ describe("computeFreeSlots", () => {
 interface MockData {
   freebusy?: unknown;
   events?: unknown;
+  /** The primary calendar's zone, as `calendars.get` returns it. */
+  primaryZone?: string;
   /** Throw this instead of returning, to exercise the error branches. */
   throws?: Error;
 }
@@ -272,6 +274,12 @@ interface MockData {
 function mockCalendar(data: MockData) {
   const calls: { method: string; params: unknown }[] = [];
   const client = {
+    calendars: {
+      get: async (params: unknown) => {
+        calls.push({ method: "calendars.get", params });
+        return { data: { timeZone: data.primaryZone ?? LA } };
+      },
+    },
     events: {
       list: async (params: unknown) => {
         calls.push({ method: "events.list", params });
@@ -380,6 +388,145 @@ describe("calendar_find_free_slots handler", () => {
     expect(out.slots.map((s) => s.label)).toEqual(["Wed Jul 29, 11:00 AM - 1:00 PM PDT"]);
     expect(out.partial).toBe(false);
     expect(out.calendarsQueried).toHaveLength(2);
+    await fix.close();
+  });
+
+  it("lists events with a Zoom link from the description and, with counts, RSVP tallies", async () => {
+    const fix = await connect(["calendar.readonly"], {
+      events: {
+        timeZone: "America/New_York",
+        items: [
+          {
+            id: "evt_zoom",
+            created: "2026-07-01T12:00:00Z",
+            summary: "Sync",
+            start: { dateTime: "2026-07-29T13:00:00-04:00" },
+            end: { dateTime: "2026-07-29T13:30:00-04:00" },
+            description:
+              '<a href="https://newton.zoom.us/j/123456?pwd=abc&amp;x=1">Join Zoom</a> Passcode: 999',
+            attendees: [
+              {
+                email: "rob@newtonresearch.ai",
+                self: true,
+                responseStatus: "needsAction",
+                optional: true,
+              },
+              { email: "a@x.com", responseStatus: "accepted" },
+              { email: "b@x.com", responseStatus: "declined" },
+            ],
+          },
+        ],
+      },
+    });
+    const full = await fix.client.callTool({
+      name: "calendar_list_events",
+      arguments: { timeMin: "2026-07-29", timeMax: "2026-07-30" },
+    });
+    const fullEvent = (full.structuredContent as { events: Record<string, unknown>[] }).events[0];
+    expect(fullEvent?.conferenceLink).toBe("https://newton.zoom.us/j/123456?pwd=abc&x=1");
+    expect(fullEvent?.attendees).toHaveLength(3);
+    expect((full.content as Array<{ text: string }>)[0]?.text).toContain(
+      "Sync [you: needsAction, optional]",
+    );
+
+    const counts = await fix.client.callTool({
+      name: "calendar_list_events",
+      arguments: { timeMin: "2026-07-29", timeMax: "2026-07-30", guests: "counts" },
+    });
+    const event = (counts.structuredContent as { events: Record<string, unknown>[] }).events[0];
+    expect(event?.attendees).toBeUndefined();
+    expect(event?.myResponse).toBe("needsAction");
+    expect(event?.myOptional).toBe(true);
+    expect(event?.created).toBe("2026-07-01T12:00:00Z");
+    expect(event?.guestCounts).toEqual({ total: 3, accepted: 1, declined: 1, needsAction: 1 });
+    expect(event?.minutes).toBe(30);
+    expect(event?.conferenceLink).toBeUndefined();
+    expect(event?.htmlLink).toBeUndefined();
+    await fix.close();
+  });
+
+  it("flags overlaps and groups unanswered invites one row per series", async () => {
+    const me = (responseStatus: string) => [
+      { email: "rob@newtonresearch.ai", self: true, responseStatus },
+    ];
+    const at = (h: number) => ({ dateTime: `2026-07-29T${h}:00:00-04:00` });
+    const fix = await connect(["calendar.readonly"], {
+      events: {
+        timeZone: "America/New_York",
+        items: [
+          {
+            id: "s1_20260729T140000Z",
+            recurringEventId: "s1",
+            summary: "Weekly",
+            start: at(10),
+            end: at(11),
+            attendees: me("accepted"),
+          },
+          {
+            id: "s1_R20260729T150000_20260729T150000Z",
+            recurringEventId: "s1_R20260729T150000",
+            summary: "Weekly - IN PERSON",
+            start: at(11),
+            end: at(12),
+            attendees: me("needsAction"),
+          },
+          {
+            id: "one",
+            summary: "Kickoff",
+            start: at(11),
+            end: at(12),
+            attendees: me("needsAction"),
+          },
+          { id: "no", summary: "Declined", start: at(11), end: at(12), attendees: me("declined") },
+        ],
+      },
+    });
+    const listed = await fix.client.callTool({
+      name: "calendar_list_events",
+      arguments: { timeMin: "2026-07-29", timeMax: "2026-07-30" },
+    });
+    const events = (listed.structuredContent as { events: Array<Record<string, unknown>> }).events;
+    const kickoff = events.find((e) => e.id === "one");
+    expect(kickoff?.overlaps).toEqual([
+      {
+        id: "s1_R20260729T150000_20260729T150000Z",
+        summary: "Weekly - IN PERSON",
+        start: "2026-07-29T11:00:00-04:00",
+      },
+    ]);
+    expect(events.find((e) => e.id === "s1_20260729T140000Z")?.overlaps).toBeUndefined();
+
+    const grouped = await fix.client.callTool({
+      name: "calendar_list_events",
+      arguments: { timeMin: "2026-07-29", timeMax: "2026-07-30", view: "unanswered" },
+    });
+    const rows = (grouped.structuredContent as { rows: Array<Record<string, unknown>> }).rows;
+    expect(rows).toHaveLength(2);
+    const series = rows.find((r) => r.series);
+    expect(series).toMatchObject({
+      seriesId: "s1",
+      title: "Weekly - IN PERSON",
+      otherTitles: ["Weekly"],
+      occurrences: 2,
+      unanswered: 1,
+      answeredSome: true,
+    });
+    expect(rows.find((r) => !r.series)).toMatchObject({ title: "Kickoff", unanswered: 1 });
+    await fix.close();
+  });
+
+  it("reads working hours in the primary calendar's zone when no zone is given", async () => {
+    const fix = await connect(["calendar.readonly"], {
+      primaryZone: "America/New_York",
+      freebusy: { calendars: { primary: { busy: [] } } },
+    });
+    const res = await fix.client.callTool({
+      name: "calendar_find_free_slots",
+      arguments: { timeMin: "2026-07-29", timeMax: "2026-07-30", durationMinutes: 30 },
+    });
+    const out = res.structuredContent as { timeZone: string; slots: { label: string }[] };
+    expect(out.timeZone).toBe("America/New_York");
+    expect(out.slots.map((s) => s.label)).toEqual(["Wed Jul 29, 9:00 AM - 5:00 PM EDT"]);
     await fix.close();
   });
 
