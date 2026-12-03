@@ -445,6 +445,76 @@ describe("calendar_find_free_slots handler", () => {
     await fix.close();
   });
 
+  it("flags overlaps and groups unanswered invites one row per series", async () => {
+    const me = (responseStatus: string) => [
+      { email: "rob@newtonresearch.ai", self: true, responseStatus },
+    ];
+    const at = (h: number) => ({ dateTime: `2026-07-29T${h}:00:00-04:00` });
+    const fix = await connect(["calendar.readonly"], {
+      events: {
+        timeZone: "America/New_York",
+        items: [
+          {
+            id: "s1_20260729T140000Z",
+            recurringEventId: "s1",
+            summary: "Weekly",
+            start: at(10),
+            end: at(11),
+            attendees: me("accepted"),
+          },
+          {
+            id: "s1_R20260729T150000_20260729T150000Z",
+            recurringEventId: "s1_R20260729T150000",
+            summary: "Weekly - IN PERSON",
+            start: at(11),
+            end: at(12),
+            attendees: me("needsAction"),
+          },
+          {
+            id: "one",
+            summary: "Kickoff",
+            start: at(11),
+            end: at(12),
+            attendees: me("needsAction"),
+          },
+          { id: "no", summary: "Declined", start: at(11), end: at(12), attendees: me("declined") },
+        ],
+      },
+    });
+    const listed = await fix.client.callTool({
+      name: "calendar_list_events",
+      arguments: { timeMin: "2026-07-29", timeMax: "2026-07-30" },
+    });
+    const events = (listed.structuredContent as { events: Array<Record<string, unknown>> }).events;
+    const kickoff = events.find((e) => e.id === "one");
+    expect(kickoff?.overlaps).toEqual([
+      {
+        id: "s1_R20260729T150000_20260729T150000Z",
+        summary: "Weekly - IN PERSON",
+        start: "2026-07-29T11:00:00-04:00",
+      },
+    ]);
+    expect(events.find((e) => e.id === "s1_20260729T140000Z")?.overlaps).toBeUndefined();
+
+    const grouped = await fix.client.callTool({
+      name: "calendar_list_events",
+      arguments: { timeMin: "2026-07-29", timeMax: "2026-07-30", view: "unanswered" },
+    });
+    const rows = (grouped.structuredContent as { rows: Array<Record<string, unknown>> }).rows;
+    expect(rows).toHaveLength(2);
+    const series = rows.find((r) => r.series);
+    expect(series).toMatchObject({
+      seriesId: "s1",
+      title: "Weekly - IN PERSON",
+      otherTitles: ["Weekly"],
+      occurrences: 2,
+      unanswered: 1,
+      answeredSome: true,
+    });
+    expect(rows.find((r) => !r.series)).toMatchObject({ title: "Kickoff", unanswered: 1 });
+    await fix.close();
+  });
+
   it("reads working hours in the primary calendar's zone when no zone is given", async () => {
     const fix = await connect(["calendar.readonly"], {
       primaryZone: "America/New_York",

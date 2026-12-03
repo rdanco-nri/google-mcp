@@ -109,6 +109,8 @@ interface MockGmailOpts {
    * `getOrCreateLabel` (look up by name first; create if absent).
    */
   existingLabels?: Array<{ id: string; name: string; type?: string }>;
+  /** HTML signature on the default send-as address. */
+  sendAsSignature?: string;
   /**
    * Body bytes returned by `gmail.users.messages.get`'s `text/plain`
    * MIME part for the `read_email` truncation tests. An empty string
@@ -739,7 +741,15 @@ function mockGmail(opts: MockGmailOpts = {}): {
           list: async (params: unknown) => {
             calls.sendAsList.push(params);
             return {
-              data: { sendAs: [{ sendAsEmail: "me@example.com", isDefault: true }] },
+              data: {
+                sendAs: [
+                  {
+                    sendAsEmail: "me@example.com",
+                    isDefault: true,
+                    ...(opts.sendAsSignature ? { signature: opts.sendAsSignature } : {}),
+                  },
+                ],
+              },
             };
           },
         },
@@ -2385,6 +2395,22 @@ describe("draft_email reply mode and dry run", () => {
         originalQuoted: false,
       });
     });
+  });
+
+  it("dry run shows the signature text and flags a sign-off that repeats it", async () => {
+    await withFix(
+      ["gmail.compose", "gmail.readonly"],
+      async (fix) => {
+        const result = (await fix.client.callTool({
+          name: "draft_email",
+          arguments: { replyToMessageId: "msg_orig", body: "Works for me.\n\nRob", dryRun: true },
+        })) as { structuredContent: Record<string, unknown>; content: Array<{ text: string }> };
+        expect(result.structuredContent.signature).toBe("Rob Danco\n\nProduct");
+        expect(result.structuredContent.signOff).toContain("the name appears twice");
+        expect(result.content[0]?.text).toContain("--\nRob Danco");
+      },
+      { sendAsSignature: "<div>Rob Danco</div><div>Product</div>" },
+    );
   });
 
   it("creates a sender-only reply draft in the thread", async () => {

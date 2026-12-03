@@ -1078,11 +1078,17 @@ export const CalendarListEventsSchema = z.object({
   timeZone: TimeZoneSchema.optional().describe(
     "IANA zone used to render the human-readable times in the response. Defaults to the calendar's own zone.",
   ),
+  view: z
+    .enum(["events", "unanswered"])
+    .default("events")
+    .describe(
+      "'events' (default) lists every event. 'unanswered' reads the whole window and returns only invites the account hasn't answered: one row per series (a split `_R<date>` series groups with its parent) with the next unanswered occurrence, the occurrence count, `answeredSome`, and that occurrence's `overlaps`, and one row per one-off invite. `maxResults` is ignored.",
+    ),
   guests: z
     .enum(["full", "counts"])
     .default("full")
     .describe(
-      "'full' (default) lists every guest with their RSVP and the join link. 'counts' gives the account's own RSVP (`myResponse`, `myOptional`) and a count per answer instead, a length in `minutes` in place of the end, and `series: true` on a recurring occurrence, whose series ID is its `id` before the last `_`. It leaves out the join link and the web link, so two weeks fit in one call.",
+      "'full' (default) lists every guest with their RSVP and the join link. 'counts' gives the account's own RSVP (`myResponse`, `myOptional`) and a count per answer instead, a length in `minutes` in place of the end, and `series: true` on a recurring occurrence, whose series ID is its `id` before the last `_`. It leaves out the join link and the web link, so two weeks fit in one call. In either mode an event that overlaps others Rob hasn't declined carries `overlaps`: each one's title and start, plus its ID in 'full' mode.",
     ),
 });
 

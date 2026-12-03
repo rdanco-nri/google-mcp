@@ -451,6 +451,97 @@ export function toEventCounts(e: calendar_v3.Schema$Event) {
   };
 }
 
+export interface Overlap {
+  id: string | null;
+  summary: string;
+  start: string | null;
+}
+
+function myResponseOf(e: calendar_v3.Schema$Event): string | null {
+  return (e.attendees ?? []).find((a) => a.self)?.responseStatus ?? null;
+}
+
+/**
+ * For each timed event, the other timed events it overlaps, leaving out
+ * any Rob declined. Events with no overlap have no entry.
+ */
+export function findOverlaps(
+  events: calendar_v3.Schema$Event[],
+): Map<calendar_v3.Schema$Event, Overlap[]> {
+  const timed = events
+    .filter((e) => e.start?.dateTime && e.end?.dateTime && myResponseOf(e) !== "declined")
+    .map((e) => ({ e, s: Date.parse(e.start!.dateTime!), t: Date.parse(e.end!.dateTime!) }));
+  const out = new Map<calendar_v3.Schema$Event, Overlap[]>();
+  for (const a of timed) {
+    const hits = timed
+      .filter((b) => b !== a && b.s < a.t && a.s < b.t)
+      .map((b) => ({
+        id: b.e.id ?? null,
+        summary: b.e.summary ?? "(no title)",
+        start: b.e.start!.dateTime!,
+      }));
+    if (hits.length) out.set(a.e, hits);
+  }
+  return out;
+}
+
+/** A recurring event's series ID with any `_R<date>` split suffix removed. */
+export function baseSeriesId(seriesId: string): string {
+  return seriesId.replace(/_R\d{8}T\d{6}Z?$/, "");
+}
+
+/**
+ * Invites Rob hasn't answered, one row per series and one per one-off
+ * event. A split series (`<id>_R<date>`) groups with its parent. A
+ * series row counts every occurrence in the window and flags
+ * `answeredSome` when Rob answered any of them. Returns rows by the
+ * next unanswered start; events Rob organizes are left out.
+ */
+export function groupUnanswered(
+  events: calendar_v3.Schema$Event[],
+  overlaps: Map<calendar_v3.Schema$Event, Overlap[]>,
+) {
+  const groups = new Map<string, calendar_v3.Schema$Event[]>();
+  for (const e of events) {
+    if (e.organizer?.self || myResponseOf(e) === null) continue;
+    const key = e.recurringEventId ? `s:${baseSeriesId(e.recurringEventId)}` : `e:${e.id}`;
+    groups.set(key, [...(groups.get(key) ?? []), e]);
+  }
+  const rows = [];
+  for (const [key, group] of groups) {
+    const open = group.filter((e) => myResponseOf(e) === "needsAction");
+    const next = open[0];
+    if (!next) continue;
+    const view = toEventView(next);
+    const titles = [...new Set(group.map((e) => e.summary ?? "(no title)"))];
+    const title = next.summary ?? "(no title)";
+    rows.push({
+      title,
+      otherTitles: titles.filter((t) => t !== title),
+      series: key.startsWith("s:"),
+      seriesId: key.startsWith("s:") ? key.slice(2) : null,
+      seriesIds: [...new Set(group.map((e) => e.recurringEventId).filter(Boolean))],
+      organizer: view.organizer,
+      myOptional: (next.attendees ?? []).find((a) => a.self)?.optional ?? false,
+      occurrences: group.length,
+      unanswered: open.length,
+      answeredSome: group.some((e) => {
+        const r = myResponseOf(e);
+        return r !== null && r !== "needsAction";
+      }),
+      next: {
+        id: view.id,
+        start: view.start,
+        end: view.end,
+        allDay: view.allDay,
+        conferenceLink: view.conferenceLink,
+        overlaps: overlaps.get(next) ?? [],
+      },
+    });
+  }
+  return rows.sort((a, b) => Date.parse(a.next.start ?? "") - Date.parse(b.next.start ?? ""));
+}
+
 /** The account's place on an event, for a summary line: "you: accepted", "you organize". */
 function myPart(e: calendar_v3.Schema$Event): string {
   if (e.organizer?.self) return "you organize";
@@ -714,25 +805,76 @@ export function registerCalendarTools(
           );
         }
 
-        const res = await calendar.events.list({
-          calendarId: args.calendarId,
-          timeMin: timeMin.toISOString(),
-          timeMax: timeMax.toISOString(),
-          q: args.query,
-          maxResults: args.maxResults,
-          // Expand recurrences into occurrences; orderBy=startTime is
-          // only legal alongside singleEvents.
-          singleEvents: true,
-          orderBy: "startTime",
-          timeZone: args.timeZone,
+        // The unanswered view groups the whole window, so it reads every page.
+        const items: calendar_v3.Schema$Event[] = [];
+        let calendarZone: string | null | undefined;
+        let pageToken: string | undefined;
+        do {
+          const res = await calendar.events.list({
+            calendarId: args.calendarId,
+            timeMin: timeMin.toISOString(),
+            timeMax: timeMax.toISOString(),
+            q: args.query,
+            maxResults: args.view === "unanswered" ? 2500 : args.maxResults,
+            // Expand recurrences into occurrences; orderBy=startTime is
+            // only legal alongside singleEvents.
+            singleEvents: true,
+            orderBy: "startTime",
+            timeZone: args.timeZone,
+            pageToken,
+          });
+          items.push(...(res.data.items ?? []));
+          calendarZone ??= res.data.timeZone;
+          pageToken =
+            args.view === "unanswered" ? (res.data.nextPageToken ?? undefined) : undefined;
+        } while (pageToken);
+
+        const live = items.filter((e) => e.status !== "cancelled");
+        const zone = args.timeZone ?? calendarZone ?? "UTC";
+        const overlaps = findOverlaps(live);
+
+        if (args.view === "unanswered") {
+          const rows = groupUnanswered(live, overlaps);
+          const text =
+            rows.length === 0
+              ? `No unanswered invites on ${args.calendarId} between ${args.timeMin} and ${args.timeMax}.`
+              : `${rows.length} unanswered invite(s) on ${args.calendarId} (${zone}), one row per series:\n${rows
+                  .map((r) => {
+                    const when = eventLabel(
+                      { start: r.next.start, end: r.next.end, allDay: r.next.allDay },
+                      zone,
+                    );
+                    const series = r.series
+                      ? `, series: ${r.unanswered} of ${r.occurrences} unanswered${r.answeredSome ? ", answered some" : ""}`
+                      : "";
+                    const clash = r.next.overlaps.length
+                      ? `, overlaps ${r.next.overlaps.map((o) => o.summary).join("; ")}`
+                      : "";
+                    return `  ${when} — ${r.title}${r.otherTitles.length ? ` (also titled ${r.otherTitles.join("; ")})` : ""} [${r.organizer ?? "?"}${series}${clash}]`;
+                  })
+                  .join("\n")}`;
+          return {
+            content: [{ type: "text", text }],
+            structuredContent: {
+              calendarId: args.calendarId,
+              timeZone: zone,
+              timeMin: timeMin.toISOString(),
+              timeMax: timeMax.toISOString(),
+              rowCount: rows.length,
+              rows,
+            },
+          };
+        }
+
+        const events = live.map((e) => {
+          const view = args.guests === "counts" ? toEventCounts(e) : toEventView(e);
+          // Counts mode keeps each overlap's title and start; IDs from
+          // Outlook-made events run past 200 characters.
+          const clash = overlaps
+            .get(e)
+            ?.map((o) => (args.guests === "counts" ? { summary: o.summary, start: o.start } : o));
+          return clash?.length ? { ...view, overlaps: clash } : view;
         });
-
-        const live = (res.data.items ?? []).filter((e) => e.status !== "cancelled");
-        const events = live.map((e) =>
-          args.guests === "counts" ? toEventCounts(e) : toEventView(e),
-        );
-
-        const zone = args.timeZone ?? res.data.timeZone ?? "UTC";
         const lines = live.map((raw) => {
           const e = toEventView(raw);
           return `  ${eventLabel(e, zone)} — ${e.summary} [${myPart(raw)}]`;
