@@ -137,6 +137,31 @@ export const SendEmailSchema = z.object({
     .describe("List of file paths to attach to the email"),
 });
 
+export const DraftEmailSchema = SendEmailSchema.extend({
+  to: coerceArray(z.string())
+    .optional()
+    .describe("List of recipient email addresses. Required unless `replyToMessageId` is set."),
+  subject: z
+    .string()
+    .optional()
+    .describe("Email subject. Required unless `replyToMessageId` is set."),
+  replyToMessageId: GmailIdSchema.optional().describe(
+    "Draft a reply to this message. To, Subject, the thread, and the threading headers come from it, the way `reply_to_email` and `reply_all` build them. Pass `cc` or `bcc` to add people. Leave `to` and `subject` out.",
+  ),
+  replyAll: z
+    .boolean()
+    .default(false)
+    .describe(
+      "With `replyToMessageId`: address everyone on the message, minus the account, like `reply_all`. Default false replies to the sender only.",
+    ),
+  dryRun: z
+    .boolean()
+    .default(false)
+    .describe(
+      "Return the exact draft (From, To, Cc, Subject, threading headers, body) without creating it.",
+    ),
+});
+
 // Gmail's own web UI clips message bodies at ~102 KB of combined text/HTML
 // (images excluded). Matching that threshold means the LLM sees the same
 // payload a human opening the message would see — identical UX. The
@@ -1057,7 +1082,7 @@ export const CalendarListEventsSchema = z.object({
     .enum(["full", "counts"])
     .default("full")
     .describe(
-      "'full' (default) lists every guest with their RSVP. 'counts' gives the account's own RSVP and a count per answer instead, so a week of events fits in one call.",
+      "'full' (default) lists every guest with their RSVP and the join link. 'counts' gives the account's own RSVP (`myResponse`, `myOptional`) and a count per answer instead, a length in `minutes` in place of the end, and `series: true` on a recurring occurrence, whose series ID is its `id` before the last `_`. It leaves out the join link and the web link, so two weeks fit in one call.",
     ),
 });
 
@@ -1402,7 +1427,7 @@ export const toolDefinitions: ToolDefinition[] = [
       "",
       "SIDE EFFECTS: writes a draft to Gmail. Persistent. Counts toward the account's draft quota (rare to hit). Subject to the same recipient-pairing gate as `send_email` when enabled.",
     ].join("\n"),
-    schema: SendEmailSchema,
+    schema: DraftEmailSchema,
     scopes: ["gmail.modify", "gmail.compose"],
     annotations: { title: "Draft Email", destructiveHint: false },
   },

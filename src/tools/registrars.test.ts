@@ -1504,6 +1504,7 @@ describe("PR #5 registrars — search_emails", () => {
         });
         expect(fix.calls.messageGet).toHaveLength(2);
         expect(text).toContain("Thread ID: thread_msg_1");
+        expect(text).toContain("To: bob@example.com");
       },
       { searchResults: [{ id: "msg_1" }, { id: "msg_2" }] },
     );
@@ -1892,6 +1893,7 @@ describe("PR #6 registrars — get_thread + list_inbox_threads + get_inbox_with_
         expect(out.messages[0]).toMatchObject({
           messageId: "m2",
           rfcMessageId: "<m2@example.com>",
+          quoted: "",
         });
       },
       { threads: fixtureThreads },
@@ -2354,6 +2356,66 @@ describe("PR #7 registrars — pair_recipient", () => {
       })) as { content: Array<{ type: string; text: string }>; isError?: boolean };
       expect(result.isError).toBe(true);
       expect(result.content[0]?.text).toContain("requires an `email` argument");
+    });
+  });
+});
+
+describe("draft_email reply mode and dry run", () => {
+  it("dry run shows the reply-all draft and creates nothing", async () => {
+    await withFix(["gmail.compose", "gmail.readonly"], async (fix) => {
+      const result = (await fix.client.callTool({
+        name: "draft_email",
+        arguments: {
+          replyToMessageId: "msg_orig",
+          replyAll: true,
+          body: "Thanks, on it.",
+          dryRun: true,
+        },
+      })) as { structuredContent: Record<string, unknown>; content: Array<{ text: string }> };
+      expect(fix.calls.draftCreate).toHaveLength(0);
+      expect(result.content[0]?.text).toContain("DRY RUN");
+      expect(result.structuredContent).toMatchObject({
+        dryRun: true,
+        to: ["alice@example.com"],
+        cc: ["bob@example.com"],
+        subject: "Re: Test message msg_orig",
+        threadId: "thread_for_msg_orig",
+        inReplyTo: "<msg_orig@example.com>",
+        body: "Thanks, on it.",
+        originalQuoted: false,
+      });
+    });
+  });
+
+  it("creates a sender-only reply draft in the thread", async () => {
+    await withFix(["gmail.compose", "gmail.readonly"], async (fix) => {
+      await fix.client.callTool({
+        name: "draft_email",
+        arguments: { replyToMessageId: "msg_orig", body: "Sounds good." },
+      });
+      expect(fix.calls.draftCreate).toHaveLength(1);
+      expect(fix.calls.messageSend).toHaveLength(0);
+      const req = (
+        fix.calls.draftCreate[0] as {
+          requestBody: { message: { raw: string; threadId?: string } };
+        }
+      ).requestBody.message;
+      expect(req.threadId).toBe("thread_for_msg_orig");
+      const raw = Buffer.from(req.raw, "base64url").toString("utf-8");
+      expect(/^To:\s*(.+)$/m.exec(raw)?.[1]).toContain("alice@example.com");
+      expect(raw).not.toMatch(/^Cc:/m);
+      expect(raw).toContain("In-Reply-To: <msg_orig@example.com>");
+    });
+  });
+
+  it("refuses to and subject alongside replyToMessageId", async () => {
+    await withFix(["gmail.compose", "gmail.readonly"], async (fix) => {
+      const result = (await fix.client.callTool({
+        name: "draft_email",
+        arguments: { replyToMessageId: "msg_orig", to: ["x@y.com"], body: "hi" },
+      })) as { isError?: boolean };
+      expect(result.isError).toBe(true);
+      expect(fix.calls.draftCreate).toHaveLength(0);
     });
   });
 });

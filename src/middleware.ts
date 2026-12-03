@@ -185,7 +185,7 @@ function mirrorStructuredContent(result: ToolResult): ToolResult {
     ...result,
     content: [
       ...result.content,
-      { type: "text", text: `Full result:\n${JSON.stringify(mirrored, null, 2)}` },
+      { type: "text", text: `Full result:\n${JSON.stringify(mirrored)}` },
     ],
   };
 }

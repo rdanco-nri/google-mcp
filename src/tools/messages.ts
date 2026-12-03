@@ -144,21 +144,36 @@ export function registerMessageTools(
         pageToken: args.pageToken,
       });
       const messages = response.data.messages || [];
+      const names = messages.length
+        ? new Map(
+            ((await gmail.users.labels.list({ userId: "me" })).data.labels ?? []).map((l) => [
+              l.id ?? "",
+              l.name ?? l.id ?? "",
+            ]),
+          )
+        : new Map<string, string>();
       const results = await Promise.all(
         messages.map(async (msg) => {
           const detail = await gmail.users.messages.get({
             userId: "me",
             id: msg.id!,
             format: "metadata",
-            metadataHeaders: ["Subject", "From", "Date"],
+            metadataHeaders: ["Subject", "From", "To", "Cc", "Date"],
           });
           const headers = detail.data.payload?.headers || [];
+          const h = (name: string) => headers.find((x) => x.name === name)?.value || "";
+          const labelIds = detail.data.labelIds ?? [];
           return {
             id: msg.id,
             threadId: msg.threadId,
-            subject: headers.find((h) => h.name === "Subject")?.value || "",
-            from: headers.find((h) => h.name === "From")?.value || "",
-            date: headers.find((h) => h.name === "Date")?.value || "",
+            subject: h("Subject"),
+            from: h("From"),
+            to: h("To"),
+            cc: h("Cc"),
+            date: h("Date"),
+            labels: labelIds.map((id) => names.get(id) ?? id),
+            unread: labelIds.includes("UNREAD"),
+            fromMe: labelIds.includes("SENT"),
           };
         }),
       );
@@ -170,7 +185,7 @@ export function registerMessageTools(
               results
                 .map(
                   (r) =>
-                    `ID: ${r.id}\nThread ID: ${r.threadId}\nSubject: ${r.subject}\nFrom: ${r.from}\nDate: ${r.date}\n`,
+                    `ID: ${r.id}\nThread ID: ${r.threadId}\nSubject: ${r.subject}\nFrom: ${r.from}\nTo: ${r.to}${r.cc ? `\nCc: ${r.cc}` : ""}\nDate: ${r.date}\nLabels: ${r.labels.join(", ")}${r.unread ? " (unread)" : ""}${r.fromMe ? " (sent by me)" : ""}\n`,
                 )
                 .join("\n") +
               (response.data.nextPageToken

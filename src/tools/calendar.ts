@@ -403,28 +403,60 @@ export function toEventView(e: calendar_v3.Schema$Event): EventView {
 }
 
 /**
- * An event with its guest list reduced to the account's own RSVP and a
- * count per answer. `myResponse` is null when the account isn't a guest.
- * `created` is when the event, or for an occurrence its series, was made.
+ * A compact event for multi-day reads: the guest list becomes the
+ * account's own RSVP and a count per answer, and fields a caller can
+ * rebuild are left out. An occurrence's series ID is its `id` before
+ * the last `_`, so `series` flags it instead of repeating the ID. The
+ * end becomes `minutes`, and the join link is left out: a one-day read
+ * in full mode carries it.
+ * `myResponse` is null when the account isn't a guest; `created` is
+ * when the event, or for an occurrence its series, was made. A flag
+ * or count that would be false or zero is left out.
  */
 export function toEventCounts(e: calendar_v3.Schema$Event) {
-  const { attendees: _attendees, ...rest } = toEventView(e);
+  const view = toEventView(e);
   const guests = e.attendees ?? [];
   const me = guests.find((a) => a.self);
   const count = (status: string) => guests.filter((a) => a.responseStatus === status).length;
+  const series = view.recurringEventId;
   return {
-    ...rest,
-    created: e.created ?? null,
+    id: view.id,
+    ...(series && !view.id?.startsWith(`${series}_`) ? { recurringEventId: series } : {}),
+    series: Boolean(series),
+    summary: view.summary,
+    start: view.start,
+    ...(view.allDay
+      ? { allDay: true, end: view.end }
+      : {
+          minutes:
+            view.start && view.end
+              ? Math.round((Date.parse(view.end) - Date.parse(view.start)) / 60_000)
+              : null,
+        }),
+    organizer: view.organizer,
+    ...(view.organizerIsSelf ? { organizerIsSelf: true } : {}),
+    ...(view.location && view.location !== view.conferenceLink ? { location: view.location } : {}),
+    created: e.created?.replace(/:\d{2}\.\d{3}Z$/, "Z") ?? null,
     myResponse: me?.responseStatus ?? null,
-    myOptional: me?.optional ?? false,
-    guestCounts: {
-      total: guests.length,
-      accepted: count("accepted"),
-      declined: count("declined"),
-      tentative: count("tentative"),
-      needsAction: count("needsAction"),
-    },
+    ...(me?.optional ? { myOptional: true } : {}),
+    guestCounts: Object.fromEntries(
+      Object.entries({
+        total: guests.length,
+        accepted: count("accepted"),
+        declined: count("declined"),
+        tentative: count("tentative"),
+        needsAction: count("needsAction"),
+      }).filter(([k, n]) => k === "total" || n > 0),
+    ),
   };
+}
+
+/** The account's place on an event, for a summary line: "you: accepted", "you organize". */
+function myPart(e: calendar_v3.Schema$Event): string {
+  if (e.organizer?.self) return "you organize";
+  const me = (e.attendees ?? []).find((a) => a.self);
+  if (!me) return "not a guest";
+  return `you: ${me.responseStatus ?? "no answer"}${me.optional ? ", optional" : ""}`;
 }
 
 /** "Wed Nov 18, 4:00 PM - 4:30 PM EST", or "2026-11-18 (all day)". */
@@ -701,7 +733,10 @@ export function registerCalendarTools(
         );
 
         const zone = args.timeZone ?? res.data.timeZone ?? "UTC";
-        const lines = events.map((e) => `  ${eventLabel(e, zone)} — ${e.summary}`);
+        const lines = live.map((raw) => {
+          const e = toEventView(raw);
+          return `  ${eventLabel(e, zone)} — ${e.summary} [${myPart(raw)}]`;
+        });
 
         const result = {
           calendarId: args.calendarId,

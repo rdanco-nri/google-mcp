@@ -15,13 +15,25 @@ import {
   ListInboxThreadsSchema,
   GetInboxWithThreadsSchema,
 } from "../tools.js";
-import { pickBodyAnnotated } from "../utl.js";
+import { splitMessageBody } from "../quoted.js";
 import { extractEmailContent, collectAttachmentsForThread } from "../mime-walkers.js";
 
 type GmailMessagePart = gmail_v1.Schema$MessagePart;
 
 function getH(headers: gmail_v1.Schema$MessagePartHeader[] | undefined, name: string): string {
   return headers?.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value || "";
+}
+
+// Gmail returns snippets with HTML entities still encoded.
+const ENTITIES: Record<string, string> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#39;": "'",
+};
+function decodeEntities(text: string): string {
+  return text.replace(/&(?:amp|lt|gt|quot|#39);/g, (m) => ENTITIES[m] ?? m);
 }
 
 /** Label ID to display name, read once per call. A system label's name is its ID. */
@@ -51,7 +63,7 @@ async function summarizeThread(
   const latestLabels = latestMessage?.labelIds ?? [];
   return {
     threadId: thread.id || "",
-    snippet: thread.snippet || "",
+    snippet: decodeEntities(latestMessage?.snippet || thread.snippet || ""),
     historyId: thread.historyId || "",
     messageCount: messages.length,
     latestMessage: {
@@ -121,6 +133,7 @@ export function registerThreadTools(
         format: args.format || "full",
       });
       const allMessages = threadResponse.data.messages || [];
+      const names = allMessages.length ? await labelNames(gmail) : new Map<string, string>();
       const threadMessages = args.latestOnly ? allMessages.slice(-1) : allMessages;
 
       // Metadata and minimal reads carry no MIME parts, so attachment
@@ -148,9 +161,10 @@ export function registerThreadTools(
         const date = getH(headers, "date");
 
         let body = "";
+        let quoted = "";
         if (args.format !== "minimal") {
           const { text, html } = extractEmailContent((msg.payload as GmailMessagePart) || {});
-          body = pickBodyAnnotated(text, html).body;
+          ({ body, quoted } = splitMessageBody(text, html, subject));
         }
 
         const partsPayload = partsById.get(msg.id ?? "") ?? msg.payload;
@@ -172,7 +186,9 @@ export function registerThreadTools(
           listId: getH(headers, "list-id") || null,
           precedence: getH(headers, "precedence") || null,
           body,
+          quoted,
           labelIds: msg.labelIds || [],
+          labels: (msg.labelIds || []).map((id) => names.get(id) ?? id),
           attachments: attachments.map((a) => ({
             filename: a.filename,
             mimeType: a.mimeType,
@@ -300,7 +316,7 @@ export function registerThreadTools(
             const date = getH(headers, "date");
 
             const { text, html } = extractEmailContent((msg.payload as GmailMessagePart) || {});
-            const body = pickBodyAnnotated(text, html).body;
+            const { body, quoted } = splitMessageBody(text, html, subject);
 
             const attachments = msg.payload
               ? collectAttachmentsForThread(
@@ -322,6 +338,7 @@ export function registerThreadTools(
               listId: getH(headers, "list-id") || null,
               precedence: getH(headers, "precedence") || null,
               body,
+              quoted,
               labelIds: msg.labelIds || [],
               attachments: attachments.map((a) => ({
                 filename: a.filename,

@@ -460,22 +460,6 @@ export function pickReadableBody(
 }
 
 /**
- * Pick a body and annotate it if HTML was chosen. Convenience wrapper
- * over `pickBody` for the handlers that return the body inlined (rather
- * than split into body + contentTypeNote, like read_email does).
- */
-export function pickBodyAnnotated(
-  text: string,
-  html: string,
-): { body: string; source: "text" | "html" | "empty" } {
-  const picked = pickReadableBody(text, html);
-  return {
-    body: picked.source === "html" ? HTML_FALLBACK_NOTE + picked.body : picked.body,
-    source: picked.source,
-  };
-}
-
-/**
  * Shape of every validated tool-input that reaches the MIME builders.
  * Matches the subset of fields from SendEmailSchema / ReplyAllSchema /
  * DraftEmailSchema that createEmailMessage + createEmailWithNodemailer

@@ -425,6 +425,9 @@ describe("calendar_find_free_slots handler", () => {
     const fullEvent = (full.structuredContent as { events: Record<string, unknown>[] }).events[0];
     expect(fullEvent?.conferenceLink).toBe("https://newton.zoom.us/j/123456?pwd=abc&x=1");
     expect(fullEvent?.attendees).toHaveLength(3);
+    expect((full.content as Array<{ text: string }>)[0]?.text).toContain(
+      "Sync [you: needsAction, optional]",
+    );
 
     const counts = await fix.client.callTool({
       name: "calendar_list_events",
@@ -435,13 +438,10 @@ describe("calendar_find_free_slots handler", () => {
     expect(event?.myResponse).toBe("needsAction");
     expect(event?.myOptional).toBe(true);
     expect(event?.created).toBe("2026-07-01T12:00:00Z");
-    expect(event?.guestCounts).toEqual({
-      total: 3,
-      accepted: 1,
-      declined: 1,
-      tentative: 0,
-      needsAction: 1,
-    });
+    expect(event?.guestCounts).toEqual({ total: 3, accepted: 1, declined: 1, needsAction: 1 });
+    expect(event?.minutes).toBe(30);
+    expect(event?.conferenceLink).toBeUndefined();
+    expect(event?.htmlLink).toBeUndefined();
     await fix.close();
   });
 

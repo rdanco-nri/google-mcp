@@ -29,7 +29,8 @@ import { resolveSignature, injectSignature } from "./signature-resolver.js";
 import { requirePairedRecipients } from "./recipient-pairing.js";
 import { asGmailApiError } from "./gmail-errors.js";
 
-export type EmailAction = "send" | "draft";
+/** `preview` resolves everything a draft would carry and creates nothing. */
+export type EmailAction = "send" | "draft" | "preview";
 
 export interface EmailSendArgs extends ValidatedEmailArgs {
   threadId?: string;
@@ -38,6 +39,7 @@ export interface EmailSendArgs extends ValidatedEmailArgs {
 
 export interface EmailSendResult {
   content: Array<{ type: "text"; text: string }>;
+  structuredContent?: Record<string, unknown>;
 }
 
 interface GmailMessageRequest {
@@ -213,6 +215,48 @@ export async function sendOrDraftEmail(
         );
         // Continue without threading headers - degraded but not broken
       }
+    }
+
+    if (action === "preview") {
+      const preview = {
+        dryRun: true,
+        from: validatedArgs.from ?? null,
+        to: validatedArgs.to ?? [],
+        cc: validatedArgs.cc ?? [],
+        bcc: validatedArgs.bcc ?? [],
+        subject: validatedArgs.subject,
+        threadId: validatedArgs.threadId ?? null,
+        inReplyTo: validatedArgs.inReplyTo ?? null,
+        references: validatedArgs.references ?? null,
+        body: validatedArgs.body,
+        signatureAdded: Boolean(signature),
+        originalQuoted: false,
+        attachments: validatedArgs.attachments ?? [],
+      };
+      const line = (label: string, list: string[]) =>
+        list.length ? [`${label}: ${list.join(", ")}`] : [];
+      return {
+        content: [
+          {
+            type: "text",
+            text: [
+              "DRY RUN — no draft was created. The draft would be:",
+              `From: ${preview.from ?? "(default)"}`,
+              ...line("To", preview.to),
+              ...line("Cc", preview.cc),
+              ...line("Bcc", preview.bcc),
+              `Subject: ${preview.subject}`,
+              ...(preview.threadId
+                ? [`Thread: ${preview.threadId}, replying to ${preview.inReplyTo ?? "?"}`]
+                : []),
+              `Signature added: ${preview.signatureAdded ? "yes" : "no"}. Original quoted below: no.`,
+              "",
+              preview.body,
+            ].join("\n"),
+          },
+        ],
+        structuredContent: preview,
+      };
     }
 
     // CR finding (PR #100): single-source the RFC 822 + base64url

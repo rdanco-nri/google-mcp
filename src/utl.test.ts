@@ -18,9 +18,7 @@ import {
   createEmailMessage,
   createEmailWithNodemailer,
   pickBody,
-  pickBodyAnnotated,
   pickReadableBody,
-  HTML_FALLBACK_NOTE,
 } from "./utl.js";
 
 // Resolve src directory
@@ -246,19 +244,7 @@ describe("pickBody — HTML fallback heuristic (upstream GongRzhe#87)", () => {
   });
 });
 
-describe("pickBodyAnnotated — HTML fallback marker (Qodo #41)", () => {
-  // The three reading surfaces (read_email, get_thread, get_inbox_with_threads)
-  // must all prepend the same marker when pickBody falls back to the HTML
-  // part, so a consumer LLM sees a consistent annotation regardless of
-  // which reader returned the body.
-  it("prepends HTML_FALLBACK_NOTE when source is html", () => {
-    const { body, source } = pickBodyAnnotated("", "<p>html body</p>");
-    expect(source).toBe("html");
-    expect(body.startsWith(HTML_FALLBACK_NOTE)).toBe(true);
-    expect(body.endsWith("html body")).toBe(true);
-    expect(body).not.toContain("<p>");
-  });
-
+describe("pickReadableBody", () => {
   it("converts an HTML-only body to plain text, dropping style and decoding entities", () => {
     const html =
       "<html><head><style>p{color:red}</style></head><body><p>Hi Rob &amp; team</p><table><tr><td>Sig</td></tr></table></body></html>";
@@ -270,23 +256,9 @@ describe("pickBodyAnnotated — HTML fallback marker (Qodo #41)", () => {
   });
 
   it("returns the plain-text body unchanged when source is text", () => {
-    const { body, source } = pickBodyAnnotated("hello world", "<p>hello</p>");
-    expect(source).toBe("text");
-    expect(body).toBe("hello world");
-    expect(body.startsWith(HTML_FALLBACK_NOTE)).toBe(false);
-  });
-
-  it("returns an empty body (no marker) when both parts are empty", () => {
-    const { body, source } = pickBodyAnnotated("", "");
-    expect(source).toBe("empty");
-    expect(body).toBe("");
-  });
-
-  it("falls back with marker on a placeholder-stub plain-text part", () => {
-    const text = "View this email in your browser";
-    const html = "<p>the real content, much longer</p>".repeat(10);
-    const { body, source } = pickBodyAnnotated(text, html);
-    expect(source).toBe("html");
-    expect(body.startsWith(HTML_FALLBACK_NOTE)).toBe(true);
+    expect(pickReadableBody("hello world", "<p>hello</p>")).toEqual({
+      body: "hello world",
+      source: "text",
+    });
   });
 });
