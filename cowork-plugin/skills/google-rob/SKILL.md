@@ -80,7 +80,7 @@ Tools that send or change things as Rob: `send_email`, `send_draft`, `reply_to_e
 
 - **Before saying a thread needs Rob:** read its newest message with `get_thread` and `latestOnly: true`. A snippet isn't enough to say what's asked.
 - **Closing a message:** handling an email means marking its thread read with `modify_thread` removing `UNREAD`. Archiving, which removes `INBOX`, happens only when Rob says "archive" for that message.
-- **Signing off:** an email under Rob's name closes with "Rob".
+- **Signing off:** an email under Rob's name closes with "Rob", and his Gmail signature follows it. That is how his own sent mail reads, so the dry run's note that the name appears twice is expected. Don't raise it.
 - **Email to RPA:** every email to RPA copies Lisa Herdman at RPA (lherdman@rpa.com) and, at Newton, Christine Grammier (christine@newtonresearch.ai), Davina Kent, Miranda Bakos, Christian Roman, and Trivor Adams. Look up the addresses you don't have in his sent mail before drafting.
 - **Doc comment emails:** a "comments-noreply@docs.google.com" email shows only a snippet. Read the comment in the doc with `docs_locate_comments`.
 - **Hiring, performance, and HR mail is never a source** for anything written for someone else. Skip a thread whose subject or recipients point to it.
