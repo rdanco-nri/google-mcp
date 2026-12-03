@@ -337,7 +337,8 @@ function eventEdge(edge: calendar_v3.Schema$EventDateTime | undefined): {
 /**
  * The event shape the list, RSVP, update, and create tools return. It leaves out the event
  * description and raw `conferenceData`: both routinely hold meeting
- * passcodes, and no next step needs them.
+ * passcodes and dial-in numbers. `conferenceLink` is the one join link
+ * taken from them.
  */
 export interface EventView {
   id: string | null;
@@ -357,6 +358,25 @@ export interface EventView {
   originalStartTime: string | null;
 }
 
+const MEETING_URL =
+  /https:\/\/(?:[\w-]+\.)*(?:zoom\.us\/(?:j|my|w|s)\/|meet\.google\.com\/|teams\.microsoft\.com\/l\/meetup-join\/|teams\.live\.com\/meet\/)[^\s"'<>)\]]+/i;
+
+/**
+ * The join link for an event: Google Meet's, then the conferencing
+ * add-on's video entry point, then a Zoom, Meet, or Teams URL in the
+ * location or description, where Zoom's calendar integration puts it.
+ */
+export function meetingLink(e: calendar_v3.Schema$Event): string | null {
+  if (e.hangoutLink) return e.hangoutLink;
+  const video = e.conferenceData?.entryPoints?.find((p) => p.entryPointType === "video")?.uri;
+  if (video) return video;
+  for (const text of [e.location, e.description]) {
+    const match = text?.match(MEETING_URL);
+    if (match) return match[0].replace(/&amp;/g, "&");
+  }
+  return null;
+}
+
 export function toEventView(e: calendar_v3.Schema$Event): EventView {
   const start = eventEdge(e.start ?? undefined);
   const end = eventEdge(e.end ?? undefined);
@@ -374,11 +394,36 @@ export function toEventView(e: calendar_v3.Schema$Event): EventView {
       responseStatus: a.responseStatus ?? null,
       optional: a.optional ?? false,
     })),
-    conferenceLink: e.hangoutLink ?? null,
+    conferenceLink: meetingLink(e),
     htmlLink: e.htmlLink ?? null,
     status: e.status ?? null,
     recurringEventId: e.recurringEventId ?? null,
     originalStartTime: eventEdge(e.originalStartTime ?? undefined).iso,
+  };
+}
+
+/**
+ * An event with its guest list reduced to the account's own RSVP and a
+ * count per answer. `myResponse` is null when the account isn't a guest.
+ * `created` is when the event, or for an occurrence its series, was made.
+ */
+export function toEventCounts(e: calendar_v3.Schema$Event) {
+  const { attendees: _attendees, ...rest } = toEventView(e);
+  const guests = e.attendees ?? [];
+  const me = guests.find((a) => a.self);
+  const count = (status: string) => guests.filter((a) => a.responseStatus === status).length;
+  return {
+    ...rest,
+    created: e.created ?? null,
+    myResponse: me?.responseStatus ?? null,
+    myOptional: me?.optional ?? false,
+    guestCounts: {
+      total: guests.length,
+      accepted: count("accepted"),
+      declined: count("declined"),
+      tentative: count("tentative"),
+      needsAction: count("needsAction"),
+    },
   };
 }
 
@@ -584,12 +629,12 @@ export function eventIdFor(parts: unknown[]): string {
 
 // What toEventView reads.
 const EVENT_VIEW_FIELDS =
-  "id,status,summary,start,end,location,htmlLink,hangoutLink,recurringEventId,originalStartTime,organizer(email,self),attendees(email,self,responseStatus,optional)";
+  "id,status,summary,start,end,location,description,htmlLink,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),recurringEventId,originalStartTime,organizer(email,self),attendees(email,self,responseStatus,optional)";
 
 // The update's read: it also needs the ETag, the recurrence, and each
 // guest's whole entry, which it writes back unchanged.
 const EVENT_FIELDS =
-  "id,etag,status,summary,start,end,location,htmlLink,hangoutLink,recurringEventId,originalStartTime,recurrence,organizer(email,self),attendees(email,self,responseStatus,optional,comment,organizer)";
+  "id,etag,status,summary,start,end,location,description,htmlLink,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),recurringEventId,originalStartTime,recurrence,organizer(email,self),attendees(email,self,responseStatus,optional,comment,organizer)";
 
 // Meet links are created asynchronously; one re-read after this delay
 // catches the common case without polling. Tests shorten it.
@@ -650,9 +695,10 @@ export function registerCalendarTools(
           timeZone: args.timeZone,
         });
 
-        const events = (res.data.items ?? [])
-          .filter((e) => e.status !== "cancelled")
-          .map(toEventView);
+        const live = (res.data.items ?? []).filter((e) => e.status !== "cancelled");
+        const events = live.map((e) =>
+          args.guests === "counts" ? toEventCounts(e) : toEventView(e),
+        );
 
         const zone = args.timeZone ?? res.data.timeZone ?? "UTC";
         const lines = events.map((e) => `  ${eventLabel(e, zone)} — ${e.summary}`);
@@ -835,7 +881,7 @@ export function registerCalendarTools(
           eventId: args.eventId,
           maxAttendees: 1,
           fields:
-            "id,status,summary,start,end,htmlLink,recurringEventId,originalStartTime,organizer(email,self),attendees(email,self,responseStatus,comment)",
+            "id,status,summary,start,end,htmlLink,recurrence,recurringEventId,originalStartTime,organizer(email,self),attendees(email,self,responseStatus,comment)",
         });
         const self = (event.attendees ?? []).find((a) => a.self);
         if (!self?.email) {
@@ -861,6 +907,33 @@ export function registerCalendarTools(
               },
             ],
             structuredContent: { changed: false, response: args.response, event: view },
+          };
+        }
+
+        if (args.dryRun) {
+          const scope = event.recurrence?.length
+            ? "every occurrence of the series from its first date on"
+            : "this one event";
+          const emailed = args.notify ? (view.organizer ?? "the organizer") : "no one";
+          return {
+            content: [
+              {
+                type: "text",
+                text: [
+                  `DRY RUN — nothing was changed. RSVP on "${view.summary}" (${eventLabel(view, zone)}) would go from ${self.responseStatus ?? "none"} to ${args.response}.`,
+                  `  answers: ${scope}`,
+                  `  emailed: ${emailed}`,
+                ].join("\n"),
+              },
+            ],
+            structuredContent: {
+              dryRun: true,
+              from: self.responseStatus ?? null,
+              response: args.response,
+              isSeries: Boolean(event.recurrence?.length),
+              notified: args.notify && view.organizer ? [view.organizer] : [],
+              event: view,
+            },
           };
         }
 
@@ -1159,7 +1232,7 @@ export function registerCalendarTools(
           content: [
             {
               type: "text",
-              text: `${alreadyExisted ? "Found" : "Created"} "${view.summary}" (${eventLabel(view, zone)}). ${emailed}${meet}`,
+              text: `${alreadyExisted ? "Found" : "Created"} "${view.summary}" (${eventLabel(view, zone)}), eventId ${view.id}. ${emailed}${meet}`,
             },
           ],
           structuredContent: {

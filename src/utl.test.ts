@@ -19,6 +19,7 @@ import {
   createEmailWithNodemailer,
   pickBody,
   pickBodyAnnotated,
+  pickReadableBody,
   HTML_FALLBACK_NOTE,
 } from "./utl.js";
 
@@ -254,7 +255,18 @@ describe("pickBodyAnnotated — HTML fallback marker (Qodo #41)", () => {
     const { body, source } = pickBodyAnnotated("", "<p>html body</p>");
     expect(source).toBe("html");
     expect(body.startsWith(HTML_FALLBACK_NOTE)).toBe(true);
-    expect(body.endsWith("<p>html body</p>")).toBe(true);
+    expect(body.endsWith("html body")).toBe(true);
+    expect(body).not.toContain("<p>");
+  });
+
+  it("converts an HTML-only body to plain text, dropping style and decoding entities", () => {
+    const html =
+      "<html><head><style>p{color:red}</style></head><body><p>Hi Rob &amp; team</p><table><tr><td>Sig</td></tr></table></body></html>";
+    const { body, source } = pickReadableBody("", html);
+    expect(source).toBe("html");
+    expect(body).toContain("Hi Rob & team");
+    expect(body).toContain("Sig");
+    expect(body).not.toMatch(/<|color:red/);
   });
 
   it("returns the plain-text body unchanged when source is text", () => {

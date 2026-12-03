@@ -172,6 +172,11 @@ export const SearchEmailsSchema = z.object({
   maxResults: coerceInt({ min: 1, max: 500 })
     .optional()
     .describe("Maximum number of results to return (1-500, default 10)"),
+  pageToken: z
+    .string()
+    .max(1024)
+    .optional()
+    .describe("The `nextPageToken` from the previous call, to read the next page."),
 });
 
 export const ModifyEmailSchema = z.object({
@@ -391,6 +396,11 @@ export const GetThreadSchema = z.object({
     .optional()
     .default("full")
     .describe("Format of the email messages returned (default: full)"),
+  latestOnly: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe("Return only the newest message. `messageCount` still counts the whole thread."),
 });
 
 export const ListInboxThreadsSchema = z.object({
@@ -403,6 +413,11 @@ export const ListInboxThreadsSchema = z.object({
     .optional()
     .default(50)
     .describe("Maximum number of threads to return (1-500, default 50)"),
+  pageToken: z
+    .string()
+    .max(1024)
+    .optional()
+    .describe("The `nextPageToken` from the previous call, to read the next page."),
 });
 
 export const GetInboxWithThreadsSchema = z
@@ -423,6 +438,11 @@ export const GetInboxWithThreadsSchema = z
       .optional()
       .default(true)
       .describe("Whether to fetch full thread content for each thread (default: true)"),
+    pageToken: z
+      .string()
+      .max(1024)
+      .optional()
+      .describe("The `nextPageToken` from the previous call, to read the next page."),
   })
   .refine((args) => !args.expandThreads || args.maxResults <= 100, {
     message:
@@ -1033,6 +1053,12 @@ export const CalendarListEventsSchema = z.object({
   timeZone: TimeZoneSchema.optional().describe(
     "IANA zone used to render the human-readable times in the response. Defaults to the calendar's own zone.",
   ),
+  guests: z
+    .enum(["full", "counts"])
+    .default("full")
+    .describe(
+      "'full' (default) lists every guest with their RSVP. 'counts' gives the account's own RSVP and a count per answer instead, so a week of events fits in one call.",
+    ),
 });
 
 export const CalendarFindFreeSlotsSchema = z.object({
@@ -1113,6 +1139,7 @@ const calendarIdForWrite = CalendarIdSchema.default("primary").describe(
 );
 
 export const CalendarRespondToEventSchema = z.object({
+  dryRun: dryRunSchema,
   eventId: CalendarEventIdSchema.describe(
     "Event to answer. An occurrence ID (`<seriesId>_<YYYYMMDDTHHMMSSZ>`, as `calendar_list_events` and `calendar_read_invite_email` return) answers that occurrence only; a series ID answers every occurrence.",
   ),
@@ -1238,7 +1265,7 @@ export const toolDefinitions: ToolDefinition[] = [
   {
     name: "search_emails",
     description: [
-      "Search for messages using Gmail's native query syntax (e.g. `from:foo@bar.com after:2024/01/01 has:attachment`).",
+      "Search for messages using Gmail's native query syntax (e.g. `from:foo@bar.com after:2024/01/01 has:attachment`). Each result carries its message ID and thread ID; pass `nextPageToken` back as `pageToken` for the next page.",
       "",
       "USE WHEN: locating messages by sender, date, subject, label, or any Gmail operator. Returns a flat list of matches across the whole mailbox (not thread-grouped).",
       "",
@@ -1279,7 +1306,7 @@ export const toolDefinitions: ToolDefinition[] = [
   {
     name: "list_inbox_threads",
     description: [
-      "List email threads matching a Gmail query (default: inbox). Returns a thread-level view with snippet, message count, and latest message metadata.",
+      "List email threads matching a Gmail query (default: inbox). Returns a thread-level view with snippet, message count, and the latest message's sender, subject, date, label names, unread state, and whether the account sent it. Pass `nextPageToken` back as `pageToken` for the next page.",
       "",
       "USE WHEN: browsing the inbox by conversation rather than by individual messages. Cheaper than fetching message bodies — useful for triage or finding a thread ID.",
       "",
@@ -1982,7 +2009,7 @@ export const toolDefinitions: ToolDefinition[] = [
     description: [
       "List events on one calendar over a time window, with recurring events expanded into their individual occurrences and sorted earliest first.",
       "",
-      "USE WHEN: answering what is actually ON someone's calendar — reviewing the day/week, finding a specific meeting, checking who is attending, or pulling a conference link.",
+      "USE WHEN: answering what is actually ON someone's calendar — reviewing the day/week, finding a specific meeting, checking who is attending, or pulling a conference link. `conferenceLink` holds the Meet link, the conferencing add-on's link, or a Zoom, Meet, or Teams link found in the location or description. For more than a day, pass `guests: \"counts\"` to keep the response small.",
       "",
       "DO NOT USE: to find an open time (use `calendar_find_free_slots`, which intersects multiple calendars and subtracts busy blocks). Reading a coworker's event TITLES needs full read access to their calendar, which is rarer than free/busy sharing — if this returns 404/403 for them, their availability is still reachable via `calendar_find_free_slots`.",
       "",
@@ -2023,7 +2050,7 @@ export const toolDefinitions: ToolDefinition[] = [
       "",
       "DO NOT USE: on an event the account organizes (there is nothing to RSVP), or to move a meeting (use `calendar_update_event`). An occurrence ID answers only that occurrence; a series ID answers every one.",
       "",
-      "SIDE EFFECTS: changes only the account's own reply -- no other guest's entry is sent, so nobody else's reply can be overwritten. The organizer is emailed the reply and the note. Calling again with the same answer and note changes nothing and emails no one. Audit log entry on the MCP host.",
+      "SIDE EFFECTS: changes only the account's own reply -- no other guest's entry is sent, so nobody else's reply can be overwritten. The organizer is emailed the reply and the note. Calling again with the same answer and note changes nothing and emails no one. Pass `dryRun: true` to see the change, what it answers, and who is emailed, without writing. Audit log entry on the MCP host.",
     ].join("\n"),
     schema: CalendarRespondToEventSchema,
     scopes: ["calendar.events"],

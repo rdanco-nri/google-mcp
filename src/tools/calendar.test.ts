@@ -391,6 +391,60 @@ describe("calendar_find_free_slots handler", () => {
     await fix.close();
   });
 
+  it("lists events with a Zoom link from the description and, with counts, RSVP tallies", async () => {
+    const fix = await connect(["calendar.readonly"], {
+      events: {
+        timeZone: "America/New_York",
+        items: [
+          {
+            id: "evt_zoom",
+            created: "2026-07-01T12:00:00Z",
+            summary: "Sync",
+            start: { dateTime: "2026-07-29T13:00:00-04:00" },
+            end: { dateTime: "2026-07-29T13:30:00-04:00" },
+            description:
+              '<a href="https://newton.zoom.us/j/123456?pwd=abc&amp;x=1">Join Zoom</a> Passcode: 999',
+            attendees: [
+              {
+                email: "rob@newtonresearch.ai",
+                self: true,
+                responseStatus: "needsAction",
+                optional: true,
+              },
+              { email: "a@x.com", responseStatus: "accepted" },
+              { email: "b@x.com", responseStatus: "declined" },
+            ],
+          },
+        ],
+      },
+    });
+    const full = await fix.client.callTool({
+      name: "calendar_list_events",
+      arguments: { timeMin: "2026-07-29", timeMax: "2026-07-30" },
+    });
+    const fullEvent = (full.structuredContent as { events: Record<string, unknown>[] }).events[0];
+    expect(fullEvent?.conferenceLink).toBe("https://newton.zoom.us/j/123456?pwd=abc&x=1");
+    expect(fullEvent?.attendees).toHaveLength(3);
+
+    const counts = await fix.client.callTool({
+      name: "calendar_list_events",
+      arguments: { timeMin: "2026-07-29", timeMax: "2026-07-30", guests: "counts" },
+    });
+    const event = (counts.structuredContent as { events: Record<string, unknown>[] }).events[0];
+    expect(event?.attendees).toBeUndefined();
+    expect(event?.myResponse).toBe("needsAction");
+    expect(event?.myOptional).toBe(true);
+    expect(event?.created).toBe("2026-07-01T12:00:00Z");
+    expect(event?.guestCounts).toEqual({
+      total: 3,
+      accepted: 1,
+      declined: 1,
+      tentative: 0,
+      needsAction: 1,
+    });
+    await fix.close();
+  });
+
   it("reads working hours in the primary calendar's zone when no zone is given", async () => {
     const fix = await connect(["calendar.readonly"], {
       primaryZone: "America/New_York",

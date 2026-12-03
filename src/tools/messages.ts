@@ -19,7 +19,7 @@ import {
   BatchDeleteEmailsSchema,
 } from "../tools.js";
 import { extractHeaders } from "../gmail-headers.js";
-import { pickBody, HTML_FALLBACK_NOTE } from "../utl.js";
+import { pickReadableBody, HTML_FALLBACK_NOTE } from "../utl.js";
 import { extractEmailContent, extractAttachments } from "../mime-walkers.js";
 import { processBatches } from "../batch.js";
 
@@ -70,7 +70,7 @@ export function registerMessageTools(
       }
 
       const { text, html } = extractEmailContent((response.data.payload as GmailMessagePart) || {});
-      const { body, source } = pickBody(text, html);
+      const { body, source } = pickReadableBody(text, html);
       const contentTypeNote = source === "html" ? HTML_FALLBACK_NOTE : "";
 
       // Byte-based cap so the threshold lines up with Gmail's own
@@ -141,6 +141,7 @@ export function registerMessageTools(
         userId: "me",
         q: args.query,
         maxResults: args.maxResults || 10,
+        pageToken: args.pageToken,
       });
       const messages = response.data.messages || [];
       const results = await Promise.all(
@@ -154,6 +155,7 @@ export function registerMessageTools(
           const headers = detail.data.payload?.headers || [];
           return {
             id: msg.id,
+            threadId: msg.threadId,
             subject: headers.find((h) => h.name === "Subject")?.value || "",
             from: headers.find((h) => h.name === "From")?.value || "",
             date: headers.find((h) => h.name === "Date")?.value || "",
@@ -164,9 +166,16 @@ export function registerMessageTools(
         content: [
           {
             type: "text",
-            text: results
-              .map((r) => `ID: ${r.id}\nSubject: ${r.subject}\nFrom: ${r.from}\nDate: ${r.date}\n`)
-              .join("\n"),
+            text:
+              results
+                .map(
+                  (r) =>
+                    `ID: ${r.id}\nThread ID: ${r.threadId}\nSubject: ${r.subject}\nFrom: ${r.from}\nDate: ${r.date}\n`,
+                )
+                .join("\n") +
+              (response.data.nextPageToken
+                ? `\nNext page token: ${response.data.nextPageToken}`
+                : ""),
           },
         ],
       };
